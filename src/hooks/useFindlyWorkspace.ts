@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   AgentStepTrace,
@@ -35,7 +35,8 @@ import {
   buildHandoverNotifications,
   buildVerificationNotifications,
   deduplicateNotifications,
-} from '../agents/recoveryCoordination';
+} from '../agents/notificationAgent';
+import { useToast } from './useToast';
 
 export interface ProcessedReportPayload {
   report: ItemReport;
@@ -62,22 +63,7 @@ export function useFindlyWorkspace() {
     INITIAL_DEMO_NOTIFICATIONS
   );
   const [lastAgentTrace, setLastAgentTrace] = useState<AgentStepTrace[]>([]);
-  const [toast, setToast] = useState<string | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 4000);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
-  }, []);
+  const { toast, setToast, showToast } = useToast(4000);
 
   // Synchronize API auth headers whenever user session or demo persona changes
   useEffect(() => {

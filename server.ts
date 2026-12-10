@@ -12,9 +12,10 @@ import {
   SlidingWindowRateLimiter,
 } from './src/server/security';
 import { ServerStateStore } from './src/server/store';
+import { SERVER_CONFIG } from './src/server/config';
 import { apiErrorHandler, createApiRouter } from './src/server/routes';
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = SERVER_CONFIG.port;
 
 export interface CreateAppOptions {
   uploadsDir?: string;

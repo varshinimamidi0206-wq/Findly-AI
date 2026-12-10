@@ -1,7 +1,8 @@
+import { ALLOWED_IMAGE_MIME_TYPES, MAX_UPLOAD_BYTES } from '../constants/findly';
 import { ReportType } from '../types/findly';
 
-export const MAX_REPORT_IMAGE_BYTES = 5 * 1024 * 1024;
-export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const MAX_REPORT_IMAGE_BYTES = MAX_UPLOAD_BYTES;
+export { ALLOWED_IMAGE_MIME_TYPES };
 
 export interface ReportDraftFields {
   mode: ReportType;

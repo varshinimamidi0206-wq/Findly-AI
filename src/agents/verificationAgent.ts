@@ -1,12 +1,14 @@
+import { VERIFICATION_THRESHOLDS } from '../constants/findly';
 import {
   ItemCategory,
   VerificationQuestion,
   VerificationStatus,
 } from '../types/findly';
-import { clampScore, tokenizeAndCanonicalize } from './textAnalysis';
+import { clampScore, tokenizeAndCanonicalize } from './descriptionAgent';
 
 // ============================================================================
-// AGENT 5: Ownership Verification Agent (Deterministic Guardrails & Fallback)
+// AGENT 5: Ownership Verification Agent (Pure Guardrails & Fallback Core)
+// Server-side Gemini LLM adapters live in src/agents/server/verificationLlmRunner.ts
 // ============================================================================
 
 export interface VerificationEvaluationResult {
@@ -166,7 +168,7 @@ export function evaluateVerificationDeterministic(
   if (hasSuspiciousGuessing) {
     return {
       status: 'Manual Review Required',
-      consistencyScore: Math.min(consistencyScore, 40),
+      consistencyScore: Math.min(consistencyScore, VERIFICATION_THRESHOLDS.SUSPICIOUS_GUESSING_CAP),
       flaggedInconsistency: true,
       requiresHumanReview: true,
       evaluationSummary:
@@ -174,7 +176,7 @@ export function evaluateVerificationDeterministic(
     };
   }
 
-  if (consistencyScore >= 65 && !highValueCategory) {
+  if (consistencyScore >= VERIFICATION_THRESHOLDS.STANDARD_AUTO_APPROVE && !highValueCategory) {
     return {
       status: 'Verification Successful',
       consistencyScore,
@@ -185,8 +187,8 @@ export function evaluateVerificationDeterministic(
     };
   }
 
-  if (consistencyScore >= 55 && highValueCategory) {
-    if (consistencyScore >= 80) {
+  if (consistencyScore >= VERIFICATION_THRESHOLDS.HIGH_VALUE_REVIEW_FLOOR && highValueCategory) {
+    if (consistencyScore >= VERIFICATION_THRESHOLDS.HIGH_VALUE_AUTO_APPROVE) {
       return {
         status: 'Verification Successful',
         consistencyScore,
@@ -206,7 +208,7 @@ export function evaluateVerificationDeterministic(
     };
   }
 
-  if (consistencyScore >= 32) {
+  if (consistencyScore >= VERIFICATION_THRESHOLDS.PARTIAL_REVIEW_FLOOR) {
     return {
       status: 'Manual Review Required',
       consistencyScore,

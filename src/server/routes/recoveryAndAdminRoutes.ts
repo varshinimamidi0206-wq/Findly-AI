@@ -3,7 +3,7 @@ import { MatchRecord, MatchStatus } from '../../types/findly';
 import {
   confirmHandoverByParty,
   proposeHandoverState,
-} from '../../agents/recoveryCoordination';
+} from '../../agents/recoveryAgent';
 import { logCloudEvent } from '../logger';
 import {
   AuthenticatedRequest,

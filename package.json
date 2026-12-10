@@ -1,7 +1,7 @@
 {
-  "name": "react-example",
+  "name": "findly-ai",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/reportValidation.test.ts src/agents/matchingEngine.test.ts src/agents/workflow.test.ts src/server/security.test.ts src/server/server.test.ts firestore.rules.test.ts"
+    "lint:rules": "eslint firestore.rules",
+    "test": "tsx --test tests/utils/reportValidation.test.ts tests/agents/matchingAgent.test.ts tests/agents/workflow.test.ts tests/server/security.test.ts tests/server/server.test.ts tests/security/firestore.rules.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -23,7 +24,6 @@
     "express": "^4.21.2",
     "firebase": "^13.5.0",
     "lucide-react": "^0.546.0",
-    "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0"
@@ -32,7 +32,6 @@
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",

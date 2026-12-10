@@ -267,3 +267,13 @@ export interface SystemIntegrationStatus {
   storageBucket: string | null;
   gcsConfigured: boolean;
 }
+
+export type NavTab =
+  | 'dashboard'
+  | 'report-lost'
+  | 'report-found'
+  | 'matches'
+  | 'my-reports'
+  | 'notifications'
+  | 'profile'
+  | 'admin';

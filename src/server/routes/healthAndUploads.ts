@@ -6,7 +6,7 @@ import {
   GEMINI_MODEL,
   getAgentCacheStats,
   isGeminiConfigured,
-} from '../../agents/geminiServerAgents';
+} from '../../agents/server/geminiClient';
 import { logCloudEvent } from '../logger';
 import {
   ALLOWED_MIME_TYPES,

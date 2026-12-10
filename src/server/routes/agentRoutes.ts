@@ -9,12 +9,12 @@ import {
   MatchingWeights,
   VerificationQuestion,
 } from '../../types/findly';
+import { runImageIntelligenceAgent } from '../../agents/server/imageVisionRunner';
+import { orchestrateNewReportPipeline } from '../../agents/server/orchestrator';
 import {
-  runImageIntelligenceAgent,
   runOwnershipEvaluationAgent,
   runOwnershipQuestionAgent,
-} from '../../agents/geminiServerAgents';
-import { orchestrateNewReportPipeline } from '../../agents/orchestrator';
+} from '../../agents/server/verificationLlmRunner';
 import { logCloudEvent } from '../logger';
 import {
   ALLOWED_MIME_TYPES,

@@ -6,7 +6,8 @@ import {
   UserProfile,
   VerificationSession,
 } from '../types/findly';
-import { computeWeightedMatch } from '../agents/matchingEngine';
+import { computeWeightedMatch } from '../agents/matchingAgent';
+import { ADMIN_EMAIL } from '../constants/findly';
 
 /**
  * Generated campus item photography assets (stored in src/assets/images/).
@@ -50,7 +51,7 @@ export const DEMO_USERS: UserProfile[] = [
   {
     uid: 'demo_admin_campus',
     displayName: 'Elena Brooks',
-    email: 'varshinimamidi0206@gmail.com',
+    email: ADMIN_EMAIL,
     department: 'Campus Security & Operations',
     phone: '+1 (555) 214-0100',
     campusRole: 'admin',

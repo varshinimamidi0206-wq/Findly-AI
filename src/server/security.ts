@@ -2,11 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
+import {
+  ADMIN_EMAIL,
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_UPLOAD_BYTES,
+} from '../constants/findly';
 import { logCloudEvent } from './logger';
 
-export const ADMIN_EMAIL = 'varshinimamidi0206@gmail.com';
-export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB strict cap
-export const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+export { ADMIN_EMAIL, MAX_UPLOAD_BYTES };
+export const ALLOWED_MIME_TYPES = new Set<string>(ALLOWED_IMAGE_MIME_TYPES);
 const ALLOWED_EXTENSIONS_BY_MIME: Record<string, Set<string>> = {
   'image/jpeg': new Set(['jpg', 'jpeg']),
   'image/png': new Set(['png']),

@@ -1,5 +1,5 @@
 import { LocationTimeComparison } from '../types/findly';
-import { clampScore, jaccardAndOverlapScore, tokenizeAndCanonicalize } from './textAnalysis';
+import { clampScore, jaccardAndOverlapScore, tokenizeAndCanonicalize } from './descriptionAgent';
 
 // ============================================================================
 // AGENT 3: Location & Time Agent (Campus Spatial Graph & Chronology)

@@ -1,31 +1,34 @@
 import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { useFindlyWorkspace } from './hooks/useFindlyWorkspace';
-import { AuthView } from './components/AuthView';
-import { DashboardView, NavTab } from './components/DashboardView';
-import { WorkspaceSidebar } from './components/WorkspaceSidebar';
+import { AuthView } from './pages/AuthView';
+import { DashboardView } from './pages/DashboardView';
+import { WorkspaceSidebar } from './components/layout/WorkspaceSidebar';
+import { NavTab } from './types/findly';
 
 // Lazy-load secondary workspace views to minimize initial JS bundle size
 const ReportFormView = lazy(() =>
-  import('./components/ReportFormView').then((m) => ({ default: m.ReportFormView }))
+  import('./components/forms/ReportFormView').then((m) => ({ default: m.ReportFormView }))
 );
 const MatchesView = lazy(() =>
-  import('./components/MatchesView').then((m) => ({ default: m.MatchesView }))
+  import('./pages/MatchesView').then((m) => ({ default: m.MatchesView }))
 );
 const VerificationModal = lazy(() =>
-  import('./components/VerificationModal').then((m) => ({ default: m.VerificationModal }))
+  import('./components/verification/VerificationModal').then((m) => ({
+    default: m.VerificationModal,
+  }))
 );
 const MyReportsView = lazy(() =>
-  import('./components/MyReportsView').then((m) => ({ default: m.MyReportsView }))
+  import('./pages/MyReportsView').then((m) => ({ default: m.MyReportsView }))
 );
 const NotificationsView = lazy(() =>
-  import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
+  import('./pages/NotificationsView').then((m) => ({ default: m.NotificationsView }))
 );
 const ProfileView = lazy(() =>
-  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+  import('./pages/ProfileView').then((m) => ({ default: m.ProfileView }))
 );
 const AdminDashboardView = lazy(() =>
-  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
+  import('./pages/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
 );
 
 const NAV_TITLES: Record<NavTab, string> = {
