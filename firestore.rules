@@ -1,0 +1,539 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'varshinimamidi0206@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in [
+        'Electronics',
+        'ID Cards',
+        'Wallets and Money',
+        'Books and Stationery',
+        'Bags',
+        'Accessories',
+        'Clothing',
+        'Other'
+      ];
+    }
+
+    function isValidReportStatus(st) {
+      return st is string && st in [
+        'Submitted',
+        'Searching',
+        'Potential Match Found',
+        'Verification Pending',
+        'Ready for Handover',
+        'Recovered',
+        'Closed'
+      ];
+    }
+
+    function isValidMatchStatus(st) {
+      return st is string && st in [
+        'Potential Match',
+        'Verification Pending',
+        'Verified',
+        'Manual Review Required',
+        'Rejected',
+        'Handover Scheduled',
+        'Recovered'
+      ];
+    }
+
+    function isValidVerificationStatus(st) {
+      return st is string && st in [
+        'Pending Verification',
+        'Verification Successful',
+        'Verification Failed',
+        'Manual Review Required'
+      ];
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 240));
+    }
+
+    function isValidScore(val) {
+      return val is number && val >= 0 && val <= 100;
+    }
+
+    // =========================================================================
+    // Validation Blueprints
+    // =========================================================================
+
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
+        data.uid is string && data.uid == adminId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'campusRole', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'department', 'campusRole', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (!('department' in data) || (data.department is string && data.department.size() <= 120)) &&
+        data.campusRole is string && data.campusRole in ['student', 'faculty', 'staff', 'admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'contactPreference', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phone', 'contactPreference', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        data.contactPreference is string && data.contactPreference in ['in_app', 'email', 'campus_desk'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidItemReport(data) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'visibility', 'itemName', 'category', 'description',
+          'dateOccurred', 'timeOccurred', 'location', 'status', 'flaggedSuspicious',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'ownerName', 'type', 'visibility', 'itemName', 'category',
+          'description', 'imageUrl', 'dateOccurred', 'timeOccurred', 'location',
+          'distinguishingFeatures', 'contactPreference', 'handoverLocation',
+          'status', 'flaggedSuspicious', 'suspiciousReason', 'aiVisionSummary',
+          'aiKeywords', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 100)) &&
+        data.type is string && data.type in ['lost', 'found'] &&
+        data.visibility is string && data.visibility in ['campus', 'private'] &&
+        data.itemName is string && data.itemName.size() >= 2 && data.itemName.size() <= 140 &&
+        isValidCategory(data.category) &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 2000 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
+        data.dateOccurred is string && data.dateOccurred.size() >= 4 && data.dateOccurred.size() <= 32 &&
+        data.timeOccurred is string && data.timeOccurred.size() >= 2 && data.timeOccurred.size() <= 32 &&
+        data.location is string && data.location.size() >= 2 && data.location.size() <= 200 &&
+        (!('distinguishingFeatures' in data) || (data.distinguishingFeatures is string && data.distinguishingFeatures.size() <= 1000)) &&
+        (!('contactPreference' in data) || (data.contactPreference is string && data.contactPreference.size() <= 64)) &&
+        (!('handoverLocation' in data) || (data.handoverLocation is string && data.handoverLocation.size() <= 200)) &&
+        isValidReportStatus(data.status) &&
+        data.flaggedSuspicious is bool &&
+        (!('suspiciousReason' in data) || (data.suspiciousReason is string && data.suspiciousReason.size() <= 500)) &&
+        (!('aiVisionSummary' in data) || (data.aiVisionSummary is string && data.aiVisionSummary.size() <= 1000)) &&
+        (!('aiKeywords' in data) || isValidStringList(data.aiKeywords, 15)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReportSecret(data, reportId) {
+      return data.keys().hasAll(['reportId', 'ownerId', 'hiddenCharacteristics', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['reportId', 'ownerId', 'hiddenCharacteristics', 'createdAt', 'updatedAt']) &&
+        data.reportId is string && data.reportId == reportId && isValidId(data.reportId) &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        data.hiddenCharacteristics is string && data.hiddenCharacteristics.size() >= 2 && data.hiddenCharacteristics.size() <= 2000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMatchRecord(data) {
+      return data.keys().hasAll([
+          'lostReportId', 'foundReportId', 'lostOwnerId', 'foundOwnerId',
+          'overallScore', 'imageScore', 'descriptionScore', 'locationScore',
+          'timeScore', 'explanation', 'status', 'flaggedSuspicious',
+          'claimantConfirmed', 'finderConfirmed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'lostReportId', 'foundReportId', 'lostOwnerId', 'foundOwnerId',
+          'overallScore', 'imageScore', 'descriptionScore', 'locationScore',
+          'timeScore', 'explanation', 'status', 'flaggedSuspicious',
+          'suspiciousReason', 'handoverLocation', 'handoverTime',
+          'claimantConfirmed', 'finderConfirmed', 'createdAt', 'updatedAt'
+        ]) &&
+        data.lostReportId is string && isValidId(data.lostReportId) &&
+        data.foundReportId is string && isValidId(data.foundReportId) &&
+        data.lostOwnerId is string && isValidId(data.lostOwnerId) &&
+        data.foundOwnerId is string && isValidId(data.foundOwnerId) &&
+        isValidScore(data.overallScore) &&
+        isValidScore(data.imageScore) &&
+        isValidScore(data.descriptionScore) &&
+        isValidScore(data.locationScore) &&
+        isValidScore(data.timeScore) &&
+        data.explanation is string && data.explanation.size() >= 5 && data.explanation.size() <= 2000 &&
+        isValidMatchStatus(data.status) &&
+        data.flaggedSuspicious is bool &&
+        (!('suspiciousReason' in data) || (data.suspiciousReason is string && data.suspiciousReason.size() <= 500)) &&
+        (!('handoverLocation' in data) || (data.handoverLocation is string && data.handoverLocation.size() <= 200)) &&
+        (!('handoverTime' in data) || (data.handoverTime is string && data.handoverTime.size() <= 100)) &&
+        data.claimantConfirmed is bool &&
+        data.finderConfirmed is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVerificationRequest(data) {
+      return data.keys().hasAll([
+          'matchId', 'claimantId', 'finderId', 'status', 'questions',
+          'answers', 'flaggedInconsistency', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'matchId', 'claimantId', 'finderId', 'status', 'questions',
+          'answers', 'evaluationSummary', 'flaggedInconsistency',
+          'adminDecisionNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.matchId is string && isValidId(data.matchId) &&
+        data.claimantId is string && isValidId(data.claimantId) &&
+        data.finderId is string && isValidId(data.finderId) &&
+        isValidVerificationStatus(data.status) &&
+        isValidStringList(data.questions, 6) &&
+        isValidStringList(data.answers, 6) &&
+        (!('evaluationSummary' in data) || (data.evaluationSummary is string && data.evaluationSummary.size() <= 1500)) &&
+        data.flaggedInconsistency is bool &&
+        (!('adminDecisionNote' in data) || (data.adminDecisionNote is string && data.adminDecisionNote.size() <= 1000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['userId', 'type', 'title', 'message', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'type', 'title', 'message', 'relatedMatchId', 'relatedReportId', 'read', 'createdAt']) &&
+        data.userId is string && isValidId(data.userId) &&
+        data.type is string && data.type in [
+          'potential_match', 'verification_pending', 'manual_review',
+          'ready_for_handover', 'recovered', 'security_alert'
+        ] &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.message is string && data.message.size() >= 2 && data.message.size() <= 800 &&
+        (!('relatedMatchId' in data) || (data.relatedMatchId is string && data.relatedMatchId.size() <= 128)) &&
+        (!('relatedReportId' in data) || (data.relatedReportId is string && data.relatedReportId.size() <= 128)) &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId) && isAdmin() &&
+        isValidAdminRecord(incoming(), adminId) &&
+        incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().campusRole != 'admin' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().campusRole == existing().campusRole &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) && isValidId(docId) &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) && isValidId(docId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (
+              isOwner(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'contactPreference', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        existing().visibility == 'campus' ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        resource.data.visibility == 'campus' ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidItemReport(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status in ['Submitted', 'Searching'] &&
+        incoming().flaggedSuspicious == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidItemReport(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().type == existing().type &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            !(existing().status in ['Recovered', 'Closed']) && (
+              // Action: Owner updates report details or lifecycle status
+              (
+                existing().ownerId == request.auth.uid &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'itemName', 'description', 'distinguishingFeatures', 'location',
+                  'handoverLocation', 'status', 'updatedAt'
+                ])
+              ) ||
+              // Action: Verified user flags suspicious submission
+              (
+                incoming().flaggedSuspicious == true &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['flaggedSuspicious', 'suspiciousReason', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(reportId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+
+      match /secrets/{secretId} {
+        allow get: if isValidId(reportId) && isValidId(secretId) && isSignedIn() && (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/reports/$(reportId)) &&
+            get(/databases/$(database)/documents/reports/$(reportId)).data.ownerId == request.auth.uid
+          )
+        );
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(reportId) && isValidId(secretId) &&
+          isValidReportSecret(incoming(), reportId) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/reports/$(reportId)) &&
+          get(/databases/$(database)/documents/reports/$(reportId)).data.ownerId == request.auth.uid;
+        allow update: if isVerifiedUser() &&
+          isValidId(reportId) && isValidId(secretId) &&
+          isValidReportSecret(incoming(), reportId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().reportId == existing().reportId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (
+              existing().ownerId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['hiddenCharacteristics', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(reportId) && isValidId(secretId) && isAdmin();
+      }
+    }
+
+    match /matches/{matchId} {
+      allow get: if isValidId(matchId) && isSignedIn() && (
+        existing().lostOwnerId == request.auth.uid ||
+        existing().foundOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.lostOwnerId == request.auth.uid ||
+        resource.data.foundOwnerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(matchId) &&
+        isValidMatchRecord(incoming()) &&
+        (incoming().lostOwnerId == request.auth.uid || incoming().foundOwnerId == request.auth.uid || isAdmin()) &&
+        incoming().status == 'Potential Match' &&
+        incoming().claimantConfirmed == false &&
+        incoming().finderConfirmed == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/reports/$(incoming().lostReportId)) &&
+        exists(/databases/$(database)/documents/reports/$(incoming().foundReportId));
+      allow update: if isVerifiedUser() &&
+        isValidId(matchId) &&
+        isValidMatchRecord(incoming()) &&
+        incoming().lostReportId == existing().lostReportId &&
+        incoming().foundReportId == existing().foundReportId &&
+        incoming().lostOwnerId == existing().lostOwnerId &&
+        incoming().foundOwnerId == existing().foundOwnerId &&
+        incoming().overallScore == existing().overallScore &&
+        incoming().imageScore == existing().imageScore &&
+        incoming().descriptionScore == existing().descriptionScore &&
+        incoming().locationScore == existing().locationScore &&
+        incoming().timeScore == existing().timeScore &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().status != 'Recovered' && (
+              // Action 1: Reject match or report suspicious activity (no state shortcutting to Recovered)
+              (
+                (existing().lostOwnerId == request.auth.uid || existing().foundOwnerId == request.auth.uid) &&
+                incoming().status in ['Rejected', 'Manual Review Required', 'Verification Pending', existing().status] &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'flaggedSuspicious', 'suspiciousReason', 'updatedAt'])
+              ) ||
+              // Action 2: Propose safe handover location after verification
+              (
+                (existing().lostOwnerId == request.auth.uid || existing().foundOwnerId == request.auth.uid) &&
+                existing().status in ['Verified', 'Handover Scheduled'] &&
+                incoming().status == 'Handover Scheduled' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['handoverLocation', 'handoverTime', 'status', 'updatedAt'])
+              ) ||
+              // Action 3: Claimant confirms receipt (only becomes Recovered once finder also confirmed)
+              (
+                existing().lostOwnerId == request.auth.uid &&
+                existing().status in ['Verified', 'Handover Scheduled'] &&
+                incoming().claimantConfirmed == true &&
+                incoming().status == (existing().finderConfirmed == true ? 'Recovered' : 'Handover Scheduled') &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['claimantConfirmed', 'status', 'updatedAt'])
+              ) ||
+              // Action 4: Finder confirms handover (only becomes Recovered once claimant also confirmed)
+              (
+                existing().foundOwnerId == request.auth.uid &&
+                existing().status in ['Verified', 'Handover Scheduled'] &&
+                incoming().finderConfirmed == true &&
+                incoming().status == (existing().claimantConfirmed == true ? 'Recovered' : 'Handover Scheduled') &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['finderConfirmed', 'status', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(matchId) && isAdmin();
+    }
+
+    match /verifications/{verificationId} {
+      allow get: if isValidId(verificationId) && isSignedIn() && (
+        existing().claimantId == request.auth.uid ||
+        existing().finderId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.claimantId == request.auth.uid ||
+        resource.data.finderId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(verificationId) &&
+        isValidVerificationRequest(incoming()) &&
+        incoming().claimantId == request.auth.uid &&
+        incoming().status == 'Pending Verification' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/matches/$(incoming().matchId));
+      allow update: if isVerifiedUser() &&
+        isValidId(verificationId) &&
+        isValidVerificationRequest(incoming()) &&
+        incoming().matchId == existing().matchId &&
+        incoming().claimantId == existing().claimantId &&
+        incoming().finderId == existing().finderId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().status == 'Pending Verification' &&
+            existing().claimantId == request.auth.uid &&
+            incoming().status in ['Pending Verification', 'Manual Review Required', 'Verification Failed'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'status', 'evaluationSummary', 'flaggedInconsistency', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(verificationId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        (incoming().userId == request.auth.uid || isAdmin()) &&
+        incoming().read == false &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          )
+        );
+      allow delete: if isValidId(notificationId) && (
+        isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid)
+      );
+    }
+  }
+}

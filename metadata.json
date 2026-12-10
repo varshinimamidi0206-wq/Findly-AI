@@ -1,0 +1,6 @@
+{
+  "name": "Findly AI",
+  "description": "AI-powered campus Lost & Found platform powered by a 7-agent collaborative workflow, Gemini vision and semantic matching, ownership verification, and handover coordination.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

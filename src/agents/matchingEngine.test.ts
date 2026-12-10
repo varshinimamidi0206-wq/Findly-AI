@@ -1,0 +1,176 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  analyzeDescriptionDeterministic,
+  compareLocationAndTime,
+  computeWeightedMatch,
+  detectDuplicateReport,
+  rankCandidateMatches,
+} from './matchingEngine';
+import { DEFAULT_MATCHING_WEIGHTS, ItemReport } from '../types/findly';
+
+function makeReport(overrides: Partial<ItemReport>): ItemReport {
+  return {
+    id: 'rep_1',
+    ownerId: 'user_1',
+    ownerName: 'Alex Rivera',
+    type: 'lost',
+    visibility: 'campus',
+    itemName: 'Matte Black Laptop Backpack',
+    category: 'Bags',
+    description: 'Black nylon backpack with silver zippers and padded laptop sleeve.',
+    imageUrl: '/src/assets/images/item_black_backpack_lost_1796884484707.jpg',
+    dateOccurred: '2026-12-09',
+    timeOccurred: '10:30',
+    location: 'Main Library 2nd Floor',
+    distinguishingFeatures: 'Silver metal zipper pulls and slight scuff near bottom left corner.',
+    contactPreference: 'in_app',
+    status: 'Searching',
+    flaggedSuspicious: false,
+    aiVision: {
+      detectedCategory: 'Bags',
+      primaryColors: ['black', 'silver'],
+      shapeAndForm: 'Structured rectangular nylon backpack',
+      visibleBrand: null,
+      distinguishingTraits: ['silver zippers', 'front zip pocket', 'mesh side sleeve'],
+      imageQuality: 'clear',
+      qualityNote: 'Clear daylight photograph.',
+      summary: 'Black nylon backpack with silver zippers.',
+      source: 'gemini-vision',
+    },
+    createdAt: '2026-12-09T11:00:00.000Z',
+    updatedAt: '2026-12-09T11:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('Agent 2 understands synonyms across different descriptions of the same object', () => {
+  const rucksack = analyzeDescriptionDeterministic(
+    'Charcoal Rucksack',
+    'Bags',
+    'Dark matte bookbag with metallic zip pocket',
+    'Scuffed corner'
+  );
+  assert.ok(rucksack.keywords.includes('backpack'));
+  assert.ok(rucksack.keywords.includes('black'));
+  assert.ok(rucksack.keywords.includes('zipper'));
+});
+
+test('Agent 3 awards high score for same zone & reasonable found delay, penalizes invalid chronology', () => {
+  const valid = compareLocationAndTime(
+    'Main Library 2nd Floor',
+    'Main Library Study Hall',
+    '2026-12-09',
+    '10:00',
+    '2026-12-09',
+    '12:30'
+  );
+  assert.equal(valid.chronologyValid, true);
+  assert.ok(valid.locationScore >= 90);
+  assert.ok(valid.timeScore >= 90);
+
+  const invalidChronology = compareLocationAndTime(
+    'Main Library',
+    'Main Library',
+    '2026-12-09',
+    '18:00',
+    '2026-12-08',
+    '09:00'
+  );
+  assert.equal(invalidChronology.chronologyValid, false);
+  assert.ok(invalidChronology.timeScore <= 25);
+});
+
+test('Agent 4 computes exact weighted score (35% image, 30% desc, 20% loc, 15% time)', () => {
+  const lost = makeReport({ id: 'lost_1', type: 'lost' });
+  const found = makeReport({
+    id: 'found_1',
+    ownerId: 'user_2',
+    type: 'found',
+    itemName: 'Black Nylon Rucksack',
+    description: 'Charcoal laptop daypack with silver zipper pulls found near reading tables.',
+    dateOccurred: '2026-12-09',
+    timeOccurred: '12:00',
+    location: 'Campus Security Desk',
+    distinguishingFeatures: 'Silver metal zipper pulls and slight scuff near base.',
+  });
+
+  const breakdown = computeWeightedMatch(lost, found, DEFAULT_MATCHING_WEIGHTS);
+  const expectedExact = Math.round(
+    breakdown.imageScore * 0.35 +
+      breakdown.descriptionScore * 0.3 +
+      breakdown.locationScore * 0.2 +
+      breakdown.timeScore * 0.15
+  );
+  assert.equal(breakdown.overallScore, expectedExact);
+  assert.equal(breakdown.isViableMatch, true);
+  assert.ok(breakdown.overallScore >= 70);
+});
+
+test('Agent 4 refuses to declare a match on image similarity alone when other signals conflict', () => {
+  const lost = makeReport({
+    id: 'lost_conflict',
+    type: 'lost',
+    category: 'Bags',
+    dateOccurred: '2026-12-09',
+    timeOccurred: '16:00',
+    location: 'North Residence Hall',
+  });
+  const foundDifferentCategory = makeReport({
+    id: 'found_conflict',
+    ownerId: 'user_2',
+    type: 'found',
+    itemName: 'Silver Ultrabook Laptop',
+    category: 'Electronics',
+    description: 'Aluminum computer found in lecture room.',
+    distinguishingFeatures: 'Hexagon sticker on lid',
+    dateOccurred: '2026-12-01',
+    timeOccurred: '08:00',
+    location: 'Recreation & Sports Complex',
+    aiVision: lost.aiVision, // artificially identical visual profile
+  });
+
+  const result = computeWeightedMatch(lost, foundDifferentCategory);
+  assert.equal(result.isViableMatch, false);
+  assert.ok(result.overallScore <= 48);
+  assert.ok(result.cautionFlags.length > 0);
+});
+
+test('rankCandidateMatches sorts highest scoring viable candidates first and ignores closed/recovered items', () => {
+  const lost = makeReport({ id: 'l_main', type: 'lost' });
+  const strongFound = makeReport({
+    id: 'f_strong',
+    ownerId: 'u2',
+    type: 'found',
+    dateOccurred: '2026-12-09',
+    timeOccurred: '11:15',
+    location: 'Main Library',
+  });
+  const recoveredFound = makeReport({
+    id: 'f_recovered',
+    ownerId: 'u3',
+    type: 'found',
+    status: 'Recovered',
+  });
+
+  const ranked = rankCandidateMatches(lost, [strongFound, recoveredFound]);
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].candidate.id, 'f_strong');
+});
+
+test('detectDuplicateReport identifies duplicate active submissions by same owner', () => {
+  const existing = [makeReport({ id: 'rep_existing', ownerId: 'u1' })];
+  const dup = detectDuplicateReport(
+    {
+      type: 'lost',
+      ownerId: 'u1',
+      itemName: 'Matte Black Laptop Backpack',
+      category: 'Bags',
+      location: 'Main Library 2nd Floor',
+      dateOccurred: '2026-12-09',
+    },
+    existing
+  );
+  assert.ok(dup);
+  assert.equal(dup?.id, 'rep_existing');
+});
