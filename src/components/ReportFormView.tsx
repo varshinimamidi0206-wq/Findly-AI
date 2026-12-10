@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Eye, Lock, Upload } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertCircle, CheckCircle2, Lock } from 'lucide-react';
 import {
   AgentStepTrace,
   ContactPreference,
@@ -28,9 +28,13 @@ import {
   persistReportToFirestore,
   uploadItemImageToCloudStorage,
 } from '../services/firebase';
-import { DEMO_IMAGES } from '../data/demoSeed';
 import { optimizeImageFile } from '../utils/imageOptimizer';
-import { ItemPhoto } from './ItemPhoto';
+import {
+  ReportValidationErrors,
+  validateImageFileMeta,
+  validateReportDraft,
+} from '../utils/reportValidation';
+import { ReportImageUploadSection } from './ReportImageUploadSection';
 
 interface ReportFormViewProps {
   mode: ReportType;
@@ -45,16 +49,6 @@ interface ReportFormViewProps {
   }) => void;
 }
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-
-const SAMPLE_PRESETS = [
-  { label: 'Black Laptop Backpack', url: DEMO_IMAGES.backpackLost, category: 'Bags' as ItemCategory },
-  { label: 'Silver Ultrabook', url: DEMO_IMAGES.laptopFound, category: 'Electronics' as ItemCategory },
-  { label: 'Wireless Headphones', url: DEMO_IMAGES.headphones, category: 'Electronics' as ItemCategory },
-  { label: 'Leather Wallet', url: DEMO_IMAGES.wallet, category: 'Wallets and Money' as ItemCategory },
-];
-
 export function ReportFormView({
   mode,
   user,
@@ -63,7 +57,6 @@ export function ReportFormView({
   onReportProcessed,
 }: ReportFormViewProps) {
   const isLost = mode === 'lost';
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [itemName, setItemName] = useState('');
   const [category, setCategory] = useState<ItemCategory>('Bags');
@@ -86,36 +79,26 @@ export function ReportFormView({
   const [visionPreview, setVisionPreview] = useState<ImageIntelligenceOutput | null>(null);
   const [visionWarning, setVisionWarning] = useState<string | null>(null);
   const [analyzingImage, setAnalyzingImage] = useState(false);
+  const [imageOptimizationNote, setImageOptimizationNote] = useState<string | null>(null);
 
-  // Form validation & submission state
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  // Validation & submission state
+  const [errors, setErrors] = useState<ReportValidationErrors>({});
   const [duplicateWarning, setDuplicateWarning] = useState<ItemReport | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [completedTrace, setCompletedTrace] = useState<AgentStepTrace[] | null>(null);
   const [matchesFoundCount, setMatchesFoundCount] = useState<number>(0);
 
-  const [imageOptimizationNote, setImageOptimizationNote] = useState<string | null>(null);
-
   const handleFileChange = async (file: File | null) => {
-    setErrors((prev) => ({ ...prev, image: '' }));
+    setErrors((prev) => ({ ...prev, image: undefined }));
     setVisionPreview(null);
     setVisionWarning(null);
     setImageOptimizationNote(null);
     if (!file) return;
 
-    if (!ALLOWED_TYPES.includes(file.type)) {
-      setErrors((prev) => ({
-        ...prev,
-        image: 'Only JPEG, PNG, or WEBP photographs are accepted.',
-      }));
-      return;
-    }
-    if (file.size > MAX_FILE_BYTES) {
-      setErrors((prev) => ({
-        ...prev,
-        image: 'Image exceeds the 5 MB upload limit. Choose a smaller photo.',
-      }));
+    const metaError = validateImageFileMeta(file);
+    if (metaError) {
+      setErrors((prev) => ({ ...prev, image: metaError }));
       return;
     }
 
@@ -166,27 +149,18 @@ export function ReportFormView({
     }
   };
 
-  const validateForm = (): boolean => {
-    const next: Record<string, string> = {};
-    if (itemName.trim().length < 2) next.itemName = 'Enter an item name (at least 2 characters).';
-    if (description.trim().length < 10)
-      next.description = 'Provide a clear description (at least 10 characters).';
-    if (!dateOccurred) next.dateOccurred = `Select the date ${isLost ? 'lost' : 'found'}.`;
-    if (!timeOccurred) next.timeOccurred = `Select an approximate time ${isLost ? 'lost' : 'found'}.`;
-    if (location.trim().length < 2)
-      next.location = `Specify where the item was ${isLost ? 'lost' : 'found'}.`;
-    if (isLost && distinguishingFeatures.trim().length < 4) {
-      next.distinguishingFeatures = 'List at least one distinguishing feature to improve accuracy.';
-    }
-    if (!isLost && hiddenCharacteristics.trim().length < 8) {
-      next.hiddenCharacteristics =
-        'Provide private identifying details (kept secret) so Agent 5 can verify the rightful owner.';
-    }
-    if (!imagePreviewUrl) {
-      next.image = 'Upload an item photograph (or pick a sample campus image below for testing).';
-    }
-    setErrors(next);
-    return Object.keys(next).length === 0;
+  const resetFormInputs = () => {
+    setItemName('');
+    setDescription('');
+    setLocation('');
+    setDistinguishingFeatures('');
+    setHiddenCharacteristics('');
+    setImagePreviewUrl('');
+    setImageFile(null);
+    setImageBase64(undefined);
+    setImageMimeType(undefined);
+    setVisionPreview(null);
+    setImageOptimizationNote(null);
   };
 
   const handleSubmit = async (e: React.FormEvent, allowDuplicate = false) => {
@@ -194,7 +168,19 @@ export function ReportFormView({
     setSubmitError(null);
     setCompletedTrace(null);
 
-    if (!validateForm()) return;
+    const validationErrors = validateReportDraft({
+      mode,
+      itemName,
+      description,
+      dateOccurred,
+      timeOccurred,
+      location,
+      distinguishingFeatures,
+      hiddenCharacteristics,
+      imagePreviewUrl,
+    });
+    setErrors(validationErrors);
+    if (Object.keys(validationErrors).length > 0) return;
 
     if (!allowDuplicate) {
       const dup = detectDuplicateReport(
@@ -220,7 +206,6 @@ export function ReportFormView({
     try {
       let resolvedImageUrl = imagePreviewUrl;
 
-      // Upload actual user files either to Firebase Cloud Storage or validated server uploads
       if (imageFile && imagePreviewUrl.startsWith('data:image/')) {
         let uploadedUrl: string | null = null;
         if (!user.isDemoUser) {
@@ -275,7 +260,6 @@ export function ReportFormView({
         existingMatches,
       });
 
-      // Persist live authenticated user reports to Firestore (isolated secrets go to /secrets/verification)
       if (!user.isDemoUser) {
         await persistReportToFirestore(
           pipelineResult.enrichedReport,
@@ -297,18 +281,7 @@ export function ReportFormView({
         notifications: pipelineResult.notifications,
         trace: pipelineResult.agentTrace,
       });
-
-      // Reset inputs for clean next entry
-      setItemName('');
-      setDescription('');
-      setLocation('');
-      setDistinguishingFeatures('');
-      setHiddenCharacteristics('');
-      setImagePreviewUrl('');
-      setImageFile(null);
-      setImageBase64(undefined);
-      setImageMimeType(undefined);
-      setVisionPreview(null);
+      resetFormInputs();
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Unable to submit report.');
     } finally {
@@ -333,6 +306,7 @@ export function ReportFormView({
         {completedTrace && (
           <div
             role="status"
+            aria-live="polite"
             className="mt-6 bg-emerald-50 border border-emerald-200 rounded-xl p-5"
           >
             <div className="flex items-start gap-3">
@@ -391,7 +365,7 @@ export function ReportFormView({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div>
               <label htmlFor="report-item-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Item Name <span className="text-red-600">*</span>
+                Item Name <span className="text-red-600" aria-hidden="true">*</span>
               </label>
               <input
                 id="report-item-name"
@@ -403,10 +377,10 @@ export function ReportFormView({
                 required
                 aria-invalid={Boolean(errors.itemName)}
                 aria-describedby={errors.itemName ? 'err-item-name' : undefined}
-                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
+                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-500 focus:border-[#1E3A8A]"
               />
               {errors.itemName && (
-                <p id="err-item-name" className="mt-1 text-xs text-red-600" role="alert">
+                <p id="err-item-name" className="mt-1 text-xs text-red-700" role="alert">
                   {errors.itemName}
                 </p>
               )}
@@ -414,7 +388,7 @@ export function ReportFormView({
 
             <div>
               <label htmlFor="report-category" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Item Category <span className="text-red-600">*</span>
+                Item Category <span className="text-red-600" aria-hidden="true">*</span>
               </label>
               <select
                 id="report-category"
@@ -434,7 +408,7 @@ export function ReportFormView({
           {/* Description */}
           <div>
             <label htmlFor="report-description" className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Public Item Description <span className="text-red-600">*</span>
+              Public Item Description <span className="text-red-600" aria-hidden="true">*</span>
             </label>
             <textarea
               id="report-description"
@@ -450,10 +424,10 @@ export function ReportFormView({
               required
               aria-invalid={Boolean(errors.description)}
               aria-describedby={errors.description ? 'err-description' : undefined}
-              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-500 focus:border-[#1E3A8A]"
             />
             {errors.description && (
-              <p id="err-description" className="mt-1 text-xs text-red-600" role="alert">
+              <p id="err-description" className="mt-1 text-xs text-red-700" role="alert">
                 {errors.description}
               </p>
             )}
@@ -463,7 +437,7 @@ export function ReportFormView({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             <div>
               <label htmlFor="report-date" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                {isLost ? 'Date Lost' : 'Date Found'} <span className="text-red-600">*</span>
+                {isLost ? 'Date Lost' : 'Date Found'} <span className="text-red-600" aria-hidden="true">*</span>
               </label>
               <input
                 id="report-date"
@@ -471,10 +445,12 @@ export function ReportFormView({
                 value={dateOccurred}
                 onChange={(e) => setDateOccurred(e.target.value)}
                 required
+                aria-invalid={Boolean(errors.dateOccurred)}
+                aria-describedby={errors.dateOccurred ? 'err-report-date' : undefined}
                 className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-[#1E3A8A]"
               />
               {errors.dateOccurred && (
-                <p className="mt-1 text-xs text-red-600" role="alert">
+                <p id="err-report-date" className="mt-1 text-xs text-red-700" role="alert">
                   {errors.dateOccurred}
                 </p>
               )}
@@ -482,7 +458,7 @@ export function ReportFormView({
 
             <div>
               <label htmlFor="report-time" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                {isLost ? 'Approximate Time Lost' : 'Time Found'} <span className="text-red-600">*</span>
+                {isLost ? 'Approximate Time Lost' : 'Time Found'} <span className="text-red-600" aria-hidden="true">*</span>
               </label>
               <input
                 id="report-time"
@@ -490,10 +466,12 @@ export function ReportFormView({
                 value={timeOccurred}
                 onChange={(e) => setTimeOccurred(e.target.value)}
                 required
+                aria-invalid={Boolean(errors.timeOccurred)}
+                aria-describedby={errors.timeOccurred ? 'err-report-time' : undefined}
                 className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-[#1E3A8A]"
               />
               {errors.timeOccurred && (
-                <p className="mt-1 text-xs text-red-600" role="alert">
+                <p id="err-report-time" className="mt-1 text-xs text-red-700" role="alert">
                   {errors.timeOccurred}
                 </p>
               )}
@@ -501,7 +479,7 @@ export function ReportFormView({
 
             <div>
               <label htmlFor="report-location" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                {isLost ? 'Location Lost' : 'Location Found'} <span className="text-red-600">*</span>
+                {isLost ? 'Location Lost' : 'Location Found'} <span className="text-red-600" aria-hidden="true">*</span>
               </label>
               <input
                 id="report-location"
@@ -512,7 +490,9 @@ export function ReportFormView({
                 placeholder="e.g., Main Library 2nd Floor"
                 maxLength={200}
                 required
-                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
+                aria-invalid={Boolean(errors.location)}
+                aria-describedby={errors.location ? 'err-report-location' : undefined}
+                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-500 focus:border-[#1E3A8A]"
               />
               <datalist id="campus-zones-list">
                 {CAMPUS_LOCATIONS.map((z) => (
@@ -520,7 +500,7 @@ export function ReportFormView({
                 ))}
               </datalist>
               {errors.location && (
-                <p className="mt-1 text-xs text-red-600" role="alert">
+                <p id="err-report-location" className="mt-1 text-xs text-red-700" role="alert">
                   {errors.location}
                 </p>
               )}
@@ -532,7 +512,7 @@ export function ReportFormView({
             <div>
               <label htmlFor="report-features" className="block text-xs font-semibold text-slate-700 mb-1.5">
                 {isLost ? 'Distinguishing Features' : 'Additional Public Observations'}{' '}
-                {isLost && <span className="text-red-600">*</span>}
+                {isLost && <span className="text-red-600" aria-hidden="true">*</span>}
               </label>
               <input
                 id="report-features"
@@ -545,10 +525,13 @@ export function ReportFormView({
                     : 'e.g., Turned in dry and intact, silver zipper hardware'
                 }
                 maxLength={1000}
-                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
+                required={isLost}
+                aria-invalid={Boolean(errors.distinguishingFeatures)}
+                aria-describedby={errors.distinguishingFeatures ? 'err-report-features' : undefined}
+                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-500 focus:border-[#1E3A8A]"
               />
               {errors.distinguishingFeatures && (
-                <p className="mt-1 text-xs text-red-600" role="alert">
+                <p id="err-report-features" className="mt-1 text-xs text-red-700" role="alert">
                   {errors.distinguishingFeatures}
                 </p>
               )}
@@ -598,10 +581,10 @@ export function ReportFormView({
                 <Lock className="w-4 h-4 text-[#1E3A8A]" aria-hidden="true" />
                 <label htmlFor="report-hidden-secrets">
                   Protected Verification Details (Private — Never Shown Publicly){' '}
-                  <span className="text-red-600">*</span>
+                  <span className="text-red-600" aria-hidden="true">*</span>
                 </label>
               </div>
-              <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+              <p id="hint-hidden-secrets" className="mt-1 text-xs text-slate-600 leading-relaxed">
                 Enter hidden contents, inner lining color, attached keychains, or concealed markings. Stored exclusively in our isolated verification vault so Agent 5 can verify claimants without revealing answers.
               </p>
               <textarea
@@ -612,10 +595,16 @@ export function ReportFormView({
                 maxLength={2000}
                 placeholder="e.g., Green notebook and TI-84 calculator inside front pocket; orange carabiner keychain; teal interior lining."
                 required
-                className="mt-3 w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
+                aria-invalid={Boolean(errors.hiddenCharacteristics)}
+                aria-describedby={
+                  errors.hiddenCharacteristics
+                    ? 'hint-hidden-secrets err-hidden-secrets'
+                    : 'hint-hidden-secrets'
+                }
+                className="mt-3 w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-500 focus:border-[#1E3A8A]"
               />
               {errors.hiddenCharacteristics && (
-                <p className="mt-1 text-xs text-red-600" role="alert">
+                <p id="err-hidden-secrets" className="mt-1 text-xs text-red-700" role="alert">
                   {errors.hiddenCharacteristics}
                 </p>
               )}
@@ -623,123 +612,26 @@ export function ReportFormView({
           )}
 
           {/* Image Upload & Agent 1 Vision Preview */}
-          <div className="border-t border-slate-200 pt-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-              <div>
-                <p id="report-image-label" className="block text-xs font-semibold text-slate-700">
-                  Item Photograph <span className="text-red-600">*</span>
-                </p>
-                <p className="text-xs text-slate-500">
-                  JPEG, PNG, or WEBP up to 5 MB. Analyzed by Agent 1 (Gemini Vision).
-                </p>
-              </div>
-
-              {imageBase64 && (
-                <button
-                  type="button"
-                  onClick={handleAnalyzePreview}
-                  disabled={analyzingImage}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1E3A8A] bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{analyzingImage ? 'Analyzing photo...' : 'Run Agent 1 Vision Preview'}</span>
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-              <div>
-                <input
-                  ref={fileInputRef}
-                  id="report-image-upload"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)}
-                  tabIndex={-1}
-                  aria-hidden="true"
-                  className="sr-only"
-                />
-                <button
-                  type="button"
-                  aria-labelledby="report-image-label"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full h-44 border border-dashed border-slate-300 hover:border-[#1E3A8A] hover:bg-slate-50 rounded-xl flex flex-col items-center justify-center p-5 text-center transition-colors cursor-pointer"
-                >
-                  <Upload className="w-6 h-6 text-slate-400 mb-2" aria-hidden="true" />
-                  <span className="text-sm font-medium text-slate-800">
-                    {imageFile ? imageFile.name : 'Click to upload item photo'}
-                  </span>
-                  <span className="mt-1 text-xs text-slate-500">
-                    {imageOptimizationNote || 'Validated for file type & 5 MB limit'}
-                  </span>
-                </button>
-
-                {/* Quick sample campus photos for easy verification / testing */}
-                <div className="mt-3">
-                  <p className="text-[11px] font-medium text-slate-500 mb-1.5">
-                    Or attach a sample campus photo:
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {SAMPLE_PRESETS.map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          setImagePreviewUrl(preset.url);
-                          setImageFile(null);
-                          setImageBase64(undefined);
-                          setCategory(preset.category);
-                          setErrors((prev) => ({ ...prev, image: '' }));
-                        }}
-                        className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors cursor-pointer"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                {imagePreviewUrl ? (
-                  <div className="space-y-3">
-                    <ItemPhoto
-                      src={imagePreviewUrl}
-                      alt="Uploaded item preview"
-                      category={category}
-                      className="w-full h-44 rounded-xl border border-slate-200"
-                    />
-                    {visionPreview && (
-                      <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-1">
-                        <p className="font-semibold text-slate-900">
-                          Agent 1 Vision Output ({visionPreview.imageQuality})
-                        </p>
-                        <p className="text-slate-600">{visionPreview.summary}</p>
-                        <p className="text-slate-500">
-                          Category: {visionPreview.detectedCategory} · Colors:{' '}
-                          {visionPreview.primaryColors.join(', ') || 'None detected'}
-                          {visionPreview.visibleBrand ? ` · Brand: ${visionPreview.visibleBrand}` : ''}
-                        </p>
-                      </div>
-                    )}
-                    {visionWarning && (
-                      <p className="text-xs text-amber-700">{visionWarning}</p>
-                    )}
-                  </div>
-                ) : (
-                  <div className="h-44 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center text-xs text-slate-400 px-6 text-center">
-                    Photo preview and Agent 1 structured visual inspection will appear here.
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {errors.image && (
-              <p className="mt-2 text-xs text-red-600" role="alert">
-                {errors.image}
-              </p>
-            )}
-          </div>
+          <ReportImageUploadSection
+            category={category}
+            imageFile={imageFile}
+            imagePreviewUrl={imagePreviewUrl}
+            imageBase64={imageBase64}
+            imageOptimizationNote={imageOptimizationNote}
+            visionPreview={visionPreview}
+            visionWarning={visionWarning}
+            analyzingImage={analyzingImage}
+            error={errors.image}
+            onFileSelected={handleFileChange}
+            onAnalyzePreview={handleAnalyzePreview}
+            onSelectPreset={(preset) => {
+              setImagePreviewUrl(preset.url);
+              setImageFile(null);
+              setImageBase64(undefined);
+              setCategory(preset.category);
+              setErrors((prev) => ({ ...prev, image: undefined }));
+            }}
+          />
 
           {submitError && (
             <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">

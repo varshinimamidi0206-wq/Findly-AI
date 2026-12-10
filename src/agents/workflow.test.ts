@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAgentNotification,
+  buildHandoverNotifications,
+  buildVerificationNotifications,
   confirmHandoverByParty,
   deduplicateNotifications,
   evaluateVerificationDeterministic,
@@ -255,3 +257,75 @@ test('Cloud logger redacts API keys, tokens, verification secrets, and PII recur
   assert.equal((redacted.nested as Record<string, unknown>).safeField, '[REDACTED]');
   assert.equal(redacted.publicLabel, 'Main Library');
 });
+
+test('Agent 5 enforces stricter thresholds for high-value items and rejects blank answers', () => {
+  const secret =
+    'Blue mountain peak wallpaper with MayaC profile, small scratch beside left USB-C port, serial ending 7K92, matte sleeve.';
+
+  const emptyResult = evaluateVerificationDeterministic(['   ', ''], secret, true);
+  assert.equal(emptyResult.status, 'Verification Failed');
+  assert.equal(emptyResult.consistencyScore, 0);
+
+  // Partial match on high-value Electronics item escalates to Manual Review instead of auto-approving
+  const partialHighValue = evaluateVerificationDeterministic(
+    ['Blue mountain peak wallpaper', 'Scratch on the side', 'Not sure about sleeve'],
+    secret,
+    true
+  );
+  assert.equal(partialHighValue.status, 'Manual Review Required');
+  assert.equal(partialHighValue.requiresHumanReview, true);
+
+  // Strong multi-trait match on high-value Electronics passes
+  const strongHighValue = evaluateVerificationDeterministic(
+    [
+      'Blue mountain peak wallpaper with profile MayaC',
+      'Curved scratch next to left USB-C port',
+      'Serial ending 7K92 inside matte sleeve',
+    ],
+    secret,
+    true
+  );
+  assert.equal(strongHighValue.status, 'Verification Successful');
+  assert.equal(strongHighValue.requiresHumanReview, false);
+});
+
+test('Agent 6 dispatches dual-party notifications on verification approval and handover recovery', () => {
+  const verifNotifs = buildVerificationNotifications({
+    matchId: 'm_dual_1',
+    lostReportId: 'l_1',
+    foundReportId: 'f_1',
+    claimantId: 'student_maya',
+    finderId: 'finder_liam',
+    status: 'Verification Successful',
+    itemName: 'Matte Black Laptop Backpack',
+    handoverLocation: 'Campus Security Desk (Main Lobby)',
+  });
+  assert.equal(verifNotifs.length, 2);
+  assert.deepEqual(
+    verifNotifs.map((n) => n.userId).sort(),
+    ['finder_liam', 'student_maya']
+  );
+  assert.ok(verifNotifs.every((n) => n.type === 'ready_for_handover'));
+
+  const handoverMatch = makeMatch({
+    id: 'm_dual_1',
+    lostOwnerId: 'student_maya',
+    foundOwnerId: 'finder_liam',
+    status: 'Recovered',
+    claimantConfirmed: true,
+    finderConfirmed: true,
+    handoverLocation: 'Campus Security Desk (Main Lobby)',
+  });
+  const recoveredNotifs = buildHandoverNotifications({
+    match: handoverMatch,
+    itemName: 'Matte Black Laptop Backpack',
+    fullyRecovered: true,
+  });
+  assert.equal(recoveredNotifs.length, 2);
+  assert.ok(recoveredNotifs.every((n) => n.type === 'recovered'));
+  assert.deepEqual(
+    recoveredNotifs.map((n) => n.userId).sort(),
+    ['finder_liam', 'student_maya']
+  );
+});
+

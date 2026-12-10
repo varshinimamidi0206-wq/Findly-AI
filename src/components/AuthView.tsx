@@ -102,7 +102,10 @@ export function AuthView({ systemStatus, onAuthenticated, onEnterDemo }: AuthVie
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col lg:flex-row">
       {/* Left Institutional Brand Column */}
-      <section className="lg:w-[46%] bg-[#0F172A] text-white p-8 lg:p-14 flex flex-col justify-between">
+      <section
+        aria-label="Findly AI platform overview"
+        className="lg:w-[46%] bg-[#0F172A] text-white p-8 lg:p-14 flex flex-col justify-between"
+      >
         <div>
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-lg bg-[#1E3A8A] border border-blue-400/30 flex items-center justify-center">
@@ -187,7 +190,7 @@ export function AuthView({ systemStatus, onAuthenticated, onEnterDemo }: AuthVie
                   <UserCheck className="w-4 h-4" aria-hidden="true" />
                   <span>{busy ? 'Connecting...' : 'Continue with Google (Firebase Auth)'}</span>
                 </button>
-                <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
+                <div className="my-5 flex items-center gap-3 text-xs text-slate-500">
                   <div className="flex-1 h-px bg-slate-200" />
                   <span>or email credentials</span>
                   <div className="flex-1 h-px bg-slate-200" />
@@ -204,11 +207,14 @@ export function AuthView({ systemStatus, onAuthenticated, onEnterDemo }: AuthVie
                   <input
                     id="auth-name"
                     type="text"
+                    autoComplete="name"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder="Maya Chen"
                     required
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
+                    aria-invalid={Boolean(error)}
+                    aria-describedby={error ? 'auth-form-error' : undefined}
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-500 focus:border-[#1E3A8A]"
                   />
                 </div>
               )}
@@ -222,11 +228,14 @@ export function AuthView({ systemStatus, onAuthenticated, onEnterDemo }: AuthVie
                   <input
                     id="auth-email"
                     type="email"
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@campus.edu"
                     required
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
+                    aria-invalid={Boolean(error)}
+                    aria-describedby={error ? 'auth-form-error' : undefined}
+                    className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-500 focus:border-[#1E3A8A]"
                   />
                 </div>
               </div>
@@ -256,18 +265,25 @@ export function AuthView({ systemStatus, onAuthenticated, onEnterDemo }: AuthVie
                     <input
                       id="auth-password"
                       type="password"
+                      autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Minimum 6 characters"
                       required
-                      className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
+                      aria-invalid={Boolean(error)}
+                      aria-describedby={error ? 'auth-form-error' : undefined}
+                      className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-500 focus:border-[#1E3A8A]"
                     />
                   </div>
                 </div>
               )}
 
               {error && (
-                <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
+                <div
+                  id="auth-form-error"
+                  role="alert"
+                  className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3"
+                >
                   {error}
                 </div>
               )}

@@ -336,14 +336,15 @@ export function AdminDashboardView({
       {tab === 'reports' && (
         <section className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
           <table className="w-full text-left border-collapse">
+            <caption className="sr-only">All campus lost and found reports for moderation</caption>
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                <th className="py-3 px-4">Item</th>
-                <th className="py-3 px-4">Type</th>
-                <th className="py-3 px-4">Location</th>
-                <th className="py-3 px-4">Date</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Moderation</th>
+                <th scope="col" className="py-3 px-4">Item</th>
+                <th scope="col" className="py-3 px-4">Type</th>
+                <th scope="col" className="py-3 px-4">Location</th>
+                <th scope="col" className="py-3 px-4">Date</th>
+                <th scope="col" className="py-3 px-4">Status</th>
+                <th scope="col" className="py-3 px-4 text-right">Moderation</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
@@ -411,13 +412,14 @@ export function AdminDashboardView({
       {tab === 'matches' && (
         <section className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
           <table className="w-full text-left border-collapse">
+            <caption className="sr-only">AI matches and dual-party recovery tracking</caption>
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                <th className="py-3 px-4">Matched Pair</th>
-                <th className="py-3 px-4">Weighted Score</th>
-                <th className="py-3 px-4">Handover Desk</th>
-                <th className="py-3 px-4">Confirmations</th>
-                <th className="py-3 px-4">Status</th>
+                <th scope="col" className="py-3 px-4">Matched Pair</th>
+                <th scope="col" className="py-3 px-4">Weighted Score</th>
+                <th scope="col" className="py-3 px-4">Handover Desk</th>
+                <th scope="col" className="py-3 px-4">Confirmations</th>
+                <th scope="col" className="py-3 px-4">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">

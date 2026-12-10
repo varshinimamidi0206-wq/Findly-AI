@@ -176,7 +176,7 @@ export function DashboardView({
                       {report.isDemoData && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-slate-400">Sample record</span>
+                          <span className="text-slate-500">Sample record</span>
                         </>
                       )}
                     </div>

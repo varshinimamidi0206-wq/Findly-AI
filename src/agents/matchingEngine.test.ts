@@ -244,3 +244,89 @@ test('detectDuplicateReport identifies duplicate active submissions by same owne
   assert.ok(dup);
   assert.equal(dup?.id, 'rep_existing');
 });
+
+test('Agent 1 penalizes conflicting visible brands and applies conservative baseline when image metadata is missing', () => {
+  const appleLost = makeReport({
+    id: 'brand_l',
+    type: 'lost',
+    category: 'Electronics',
+    aiVision: {
+      detectedCategory: 'Electronics',
+      primaryColors: ['silver'],
+      shapeAndForm: 'Thin aluminum laptop',
+      visibleBrand: 'Apple',
+      distinguishingTraits: ['metallic lid'],
+      imageQuality: 'clear',
+      qualityNote: 'Clear photo',
+      summary: 'Silver Apple laptop',
+      source: 'gemini-vision',
+    },
+  });
+  const dellFound = makeReport({
+    id: 'brand_f',
+    ownerId: 'u2',
+    type: 'found',
+    category: 'Electronics',
+    aiVision: { ...appleLost.aiVision!, visibleBrand: 'Dell' },
+  });
+  const sameBrandFound = makeReport({
+    id: 'brand_same',
+    ownerId: 'u2',
+    type: 'found',
+    category: 'Electronics',
+    aiVision: { ...appleLost.aiVision!, visibleBrand: 'Apple' },
+  });
+
+  const conflictSim = computeImageSimilarity(appleLost, dellFound);
+  const matchingSim = computeImageSimilarity(appleLost, sameBrandFound);
+  assert.ok(conflictSim.score < matchingSim.score);
+  assert.match(conflictSim.reason, /conflicting visible brands/i);
+
+  const missingVisionSim = computeImageSimilarity(
+    makeReport({ id: 'mv_l', type: 'lost', aiVision: undefined }),
+    makeReport({ id: 'mv_f', ownerId: 'u2', type: 'found', aiVision: undefined })
+  );
+  assert.equal(missingVisionSim.score, 42);
+});
+
+test('Agent 3 differentiates Campus Security Desk drop-offs, adjacent zones, distant zones, and unmapped locations', () => {
+  const deskDrop = compareLocationAndTime(
+    'Main Library',
+    'Campus Security Desk',
+    '2026-12-09',
+    '10:00',
+    '2026-12-09',
+    '12:00'
+  );
+  assert.ok(deskDrop.locationScore >= 72);
+  assert.match(deskDrop.locationReason, /Campus Security Desk/i);
+
+  const adjacent = compareLocationAndTime(
+    'Main Library',
+    'Central Quad',
+    '2026-12-09',
+    '10:00',
+    '2026-12-09',
+    '11:00'
+  );
+  const distant = compareLocationAndTime(
+    'North Residence Hall',
+    'Campus Transit Hub',
+    '2026-12-09',
+    '10:00',
+    '2026-12-09',
+    '11:00'
+  );
+  assert.ok(adjacent.locationScore > distant.locationScore);
+
+  const unmapped = compareLocationAndTime(
+    'West Annex Courtyard Bench',
+    'West Annex Courtyard Fountain',
+    '2026-12-09',
+    '10:00',
+    '2026-12-09',
+    '11:00'
+  );
+  assert.ok(unmapped.locationScore >= 50);
+});
+

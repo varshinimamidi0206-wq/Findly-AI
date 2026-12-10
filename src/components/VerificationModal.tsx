@@ -11,6 +11,7 @@ import {
 import {
   ItemReport,
   MatchRecord,
+  RecoveryHistoryEvent,
   UserProfile,
   VerificationQuestion,
   VerificationSession,
@@ -30,7 +31,11 @@ interface VerificationModalProps {
   existingVerification: VerificationSession | undefined;
   currentUser: UserProfile;
   onClose: () => void;
-  onVerificationComplete: (session: VerificationSession, updatedMatchStatus: MatchRecord['status']) => void;
+  onVerificationComplete: (
+    session: VerificationSession,
+    updatedMatchStatus: MatchRecord['status'],
+    serverHistory?: RecoveryHistoryEvent[]
+  ) => void;
   onHandoverUpdated: (updatedMatch: MatchRecord, fullyRecovered: boolean) => void;
 }
 
@@ -191,7 +196,7 @@ export function VerificationModal({
             : 'Verification Pending';
 
       setSession(newSession);
-      onVerificationComplete(newSession, nextMatchStatus);
+      onVerificationComplete(newSession, nextMatchStatus, evalResult.recoveryHistory);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verification evaluation failed.');
     } finally {

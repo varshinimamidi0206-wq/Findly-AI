@@ -434,3 +434,241 @@ test('Malformed JSON returns sanitized 400 without stack traces, and rate limite
   assert.equal(blocked.allowed, false);
   assert.ok(blocked.retryAfterSec >= 1);
 });
+
+test('POST /api/agents/analyze-image validates MIME type & magic bytes and returns graceful offline fallback', async () => {
+  const spoofed = await fetch(`${baseUrl}/api/agents/analyze-image`, {
+    method: 'POST',
+    headers: STUDENT_HEADERS,
+    body: JSON.stringify({
+      imageBase64: Buffer.from('<script>alert(1)</script>').toString('base64'),
+      mimeType: 'image/png',
+      categoryHint: 'Bags',
+    }),
+  });
+  assert.equal(spoofed.status, 400);
+
+  const unsupportedMime = await fetch(`${baseUrl}/api/agents/analyze-image`, {
+    method: 'POST',
+    headers: STUDENT_HEADERS,
+    body: JSON.stringify({
+      imageBase64: VALID_PNG_BASE64,
+      mimeType: 'image/gif',
+      categoryHint: 'Bags',
+    }),
+  });
+  assert.equal(unsupportedMime.status, 400);
+
+  const valid = await fetch(`${baseUrl}/api/agents/analyze-image`, {
+    method: 'POST',
+    headers: STUDENT_HEADERS,
+    body: JSON.stringify({
+      imageBase64: VALID_PNG_BASE64,
+      mimeType: 'image/png',
+      categoryHint: 'Electronics',
+    }),
+  });
+  assert.equal(valid.status, 200);
+  const body = (await valid.json()) as {
+    analysis: { detectedCategory: string; source: string };
+    warning: string | null;
+    cached: boolean;
+  };
+  assert.equal(body.analysis.detectedCategory, 'Electronics');
+  assert.equal(body.analysis.source, 'heuristic-fallback');
+  assert.ok(body.warning && /GEMINI_API_KEY/i.test(body.warning));
+  // Fallback responses intentionally avoid poisoning the Gemini vision cache
+  assert.equal(body.cached, false);
+});
+
+test('Complete 10-step Lost-to-Recovery HTTP workflow across all 7 agents with participant-only handover enforcement', async () => {
+  // Step 1: Student reports a lost item
+  const lostPayload: ItemReport = {
+    id: 'e2e_lost_watch',
+    ownerId: 'demo_student_maya',
+    ownerName: 'Maya Chen',
+    type: 'lost',
+    visibility: 'campus',
+    itemName: 'Silver Analog Campus Watch',
+    category: 'Accessories',
+    description: 'Brushed silver watch with dark navy leather strap lost near Engineering Hall.',
+    imageUrl: '/uploads/watch.png',
+    dateOccurred: '2026-12-09',
+    timeOccurred: '09:30',
+    location: 'Engineering Hall',
+    distinguishingFeatures: 'Dark navy leather strap and brushed silver bezel',
+    contactPreference: 'in_app',
+    status: 'Submitted',
+    flaggedSuspicious: false,
+    createdAt: '2026-12-09T10:00:00.000Z',
+    updatedAt: '2026-12-09T10:00:00.000Z',
+  };
+
+  const lostRes = await fetch(`${baseUrl}/api/agents/process-report`, {
+    method: 'POST',
+    headers: STUDENT_HEADERS,
+    body: JSON.stringify({
+      report: lostPayload,
+      imageBase64: VALID_PNG_BASE64,
+      imageMimeType: 'image/png',
+      existingReports: [],
+      existingMatches: [],
+    }),
+  });
+  assert.equal(lostRes.status, 200);
+  const lostOut = (await lostRes.json()) as {
+    enrichedReport: ItemReport;
+    matches: MatchRecord[];
+    agentTrace: Array<{ agentNumber: number }>;
+  };
+  assert.equal(lostOut.matches.length, 0);
+  assert.equal(lostOut.agentTrace.length, 5);
+
+  // Step 2: Finder submits a matching Found item with protected hidden details
+  const foundPayload: ItemReport = {
+    id: 'e2e_found_watch',
+    ownerId: 'demo_finder_liam',
+    ownerName: 'Liam Patel',
+    type: 'found',
+    visibility: 'campus',
+    itemName: 'Silver Watch with Navy Strap',
+    category: 'Accessories',
+    description: 'Found brushed silver analog watch with navy leather strap on bench outside Engineering Hall.',
+    imageUrl: '/uploads/watch_found.png',
+    dateOccurred: '2026-12-09',
+    timeOccurred: '10:15',
+    location: 'Engineering Hall',
+    distinguishingFeatures: 'Navy leather strap and brushed silver bezel',
+    contactPreference: 'campus_desk',
+    handoverLocation: 'Engineering Hall Front Reception',
+    status: 'Submitted',
+    flaggedSuspicious: false,
+    createdAt: '2026-12-09T10:20:00.000Z',
+    updatedAt: '2026-12-09T10:20:00.000Z',
+  };
+
+  const foundRes = await fetch(`${baseUrl}/api/agents/process-report`, {
+    method: 'POST',
+    headers: FINDER_HEADERS,
+    body: JSON.stringify({
+      report: foundPayload,
+      hiddenCharacteristics:
+        'Engraved initials M.C. 2025 on the steel caseback and a tiny notch on the fourth leather strap hole.',
+      imageBase64: VALID_PNG_BASE64,
+      imageMimeType: 'image/png',
+      existingReports: [lostOut.enrichedReport],
+      existingMatches: [],
+    }),
+  });
+  assert.equal(foundRes.status, 200);
+  const foundOut = (await foundRes.json()) as {
+    matches: MatchRecord[];
+    notifications: Array<{ userId: string; type: string; message: string }>;
+  };
+  assert.equal(foundOut.matches.length, 1);
+  assert.equal(foundOut.notifications.length, 2);
+  // Ensure hidden secret never appears in notifications
+  assert.ok(foundOut.notifications.every((n) => !n.message.includes('M.C. 2025')));
+
+  const match = foundOut.matches[0];
+
+  // Step 3: Student starts Agent 5 verification
+  const startRes = await fetch(`${baseUrl}/api/agents/verification/start`, {
+    method: 'POST',
+    headers: STUDENT_HEADERS,
+    body: JSON.stringify({
+      foundReportId: foundPayload.id,
+      itemName: foundPayload.itemName,
+      category: foundPayload.category,
+      publicDescription: foundPayload.description,
+    }),
+  });
+  assert.equal(startRes.status, 200);
+  const startData = (await startRes.json()) as {
+    questions: Array<{ id: string; prompt: string; category: string }>;
+    hasProtectedSecretOnFile: boolean;
+  };
+  assert.equal(startData.hasProtectedSecretOnFile, true);
+  assert.equal(startData.questions.length, 3);
+  assert.ok(!JSON.stringify(startData.questions).includes('M.C. 2025'));
+
+  // Step 4: Student answers private questions and passes verification
+  const evalRes = await fetch(`${baseUrl}/api/agents/verification/evaluate`, {
+    method: 'POST',
+    headers: STUDENT_HEADERS,
+    body: JSON.stringify({
+      matchId: match.id,
+      lostReportId: lostPayload.id,
+      foundReportId: foundPayload.id,
+      itemName: foundPayload.itemName,
+      category: foundPayload.category,
+      questions: startData.questions,
+      claimantAnswers: [
+        'Engraved initials M.C. 2025 on the steel caseback',
+        'Small notch on the fourth leather strap hole',
+        'No pouch, just the watch with steel back engraving',
+      ],
+    }),
+  });
+  assert.equal(evalRes.status, 200);
+  const evalData = (await evalRes.json()) as {
+    status: string;
+    recoveryHistory: Array<{ stage: string }>;
+  };
+  assert.equal(evalData.status, 'Verification Successful');
+  assert.ok(evalData.recoveryHistory.some((h) => h.stage === 'verified'));
+
+  // Step 5: Coordinate safe handover & confirm by both parties
+  const proposeRes = await fetch(`${baseUrl}/api/agents/handover/propose`, {
+    method: 'POST',
+    headers: STUDENT_HEADERS,
+    body: JSON.stringify({
+      match,
+      handoverLocation: 'Engineering Hall Front Reception',
+      handoverTime: '2026-12-10 · 1:00 PM',
+    }),
+  });
+  assert.equal(proposeRes.status, 200);
+  const { match: scheduledMatch } = (await proposeRes.json()) as { match: MatchRecord };
+  assert.equal(scheduledMatch.status, 'Handover Scheduled');
+
+  const c1Res = await fetch(`${baseUrl}/api/agents/handover/confirm`, {
+    method: 'POST',
+    headers: STUDENT_HEADERS,
+    body: JSON.stringify({ match: scheduledMatch, role: 'claimant' }),
+  });
+  assert.equal(c1Res.status, 200);
+  const c1 = (await c1Res.json()) as { updatedMatch: MatchRecord; fullyRecovered: boolean };
+  assert.equal(c1.fullyRecovered, false);
+
+  const c2Res = await fetch(`${baseUrl}/api/agents/handover/confirm`, {
+    method: 'POST',
+    headers: FINDER_HEADERS,
+    body: JSON.stringify({ match: c1.updatedMatch, role: 'finder' }),
+  });
+  assert.equal(c2Res.status, 200);
+  const c2 = (await c2Res.json()) as { updatedMatch: MatchRecord; fullyRecovered: boolean };
+  assert.equal(c2.fullyRecovered, true);
+  assert.equal(c2.updatedMatch.status, 'Recovered');
+  assert.ok((c2.updatedMatch.recoveryHistory?.length ?? 0) >= 5);
+});
+
+test('Verification without stored finder secrets escalates to Manual Review Required instead of auto-approving', async () => {
+  const res = await fetch(`${baseUrl}/api/agents/verification/evaluate`, {
+    method: 'POST',
+    headers: STUDENT_HEADERS,
+    body: JSON.stringify({
+      matchId: 'match_without_secret',
+      lostReportId: 'lost_x',
+      foundReportId: 'found_no_secret_record',
+      itemName: 'Umbrella',
+      category: 'Other',
+      questions: [{ id: 'q1', prompt: 'Describe a hidden detail.', category: 'detail' }],
+      claimantAnswers: ['It has a wooden handle'],
+    }),
+  });
+  assert.equal(res.status, 200);
+  const data = (await res.json()) as { status: string; requiresHumanReview: boolean };
+  assert.equal(data.status, 'Manual Review Required');
+  assert.equal(data.requiresHumanReview, true);
+});
+

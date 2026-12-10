@@ -150,6 +150,7 @@ export async function evaluateOwnershipVerification(params: {
   requiresHumanReview: boolean;
   evaluationSummary: string;
   source: 'gemini' | 'deterministic';
+  recoveryHistory?: RecoveryHistoryEvent[];
 }> {
   return apiJson('/api/agents/verification/evaluate', {
     method: 'POST',

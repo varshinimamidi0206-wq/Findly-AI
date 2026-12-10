@@ -236,7 +236,7 @@ export function MatchesView({
                       {match.isDemoData && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-slate-400">Sample match</span>
+                          <span className="text-slate-500">Sample match</span>
                         </>
                       )}
                     </div>
@@ -321,7 +321,14 @@ export function MatchesView({
                               {bar.value}%
                             </span>
                           </div>
-                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-2 bg-slate-100 rounded-full overflow-hidden"
+                            role="progressbar"
+                            aria-label={bar.label}
+                            aria-valuenow={bar.value}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                          >
                             <div
                               className="h-full bg-[#1E3A8A] rounded-full transition-all duration-300"
                               style={{ width: `${bar.value}%` }}
@@ -435,6 +442,7 @@ export function MatchesView({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      aria-expanded={isExpanded}
                       onClick={() => setExpandedMatchId(isExpanded ? null : match.id)}
                       className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                     >
@@ -480,6 +488,7 @@ export function MatchesView({
 
                       <button
                         type="button"
+                        aria-expanded={isFlagging}
                         onClick={() => setFlaggingMatchId(isFlagging ? null : match.id)}
                         className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                       >

@@ -177,6 +177,7 @@ export function ProfileView({
                 <button
                   key={demo.uid}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => onSwitchDemoRole(demo)}
                   className={`p-3.5 text-left rounded-lg border transition-colors cursor-pointer ${
                     active

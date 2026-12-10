@@ -185,14 +185,21 @@ export async function orchestrateNewReportPipeline(
   // AGENT 6: Notification Agent (Deduplicated & Non-Leaking)
   // -------------------------------------------------------------------------
   const t6 = Date.now();
+  const reportById = new Map<string, ItemReport>([
+    [enrichedReport.id, enrichedReport],
+    ...input.existingReports.map((r): [string, ItemReport] => [r.id, r]),
+  ]);
   const rawNotifications: NotificationItem[] = [];
   for (const m of matches) {
+    const lostItemName = reportById.get(m.lostReportId)?.itemName ?? enrichedReport.itemName;
+    const foundItemName = reportById.get(m.foundReportId)?.itemName ?? enrichedReport.itemName;
+
     rawNotifications.push(
       buildAgentNotification({
         id: `notif_${Date.now()}_l_${Math.random().toString(36).slice(2, 6)}`,
         userId: m.lostOwnerId,
         type: 'potential_match',
-        itemName: enrichedReport.itemName,
+        itemName: lostItemName,
         relatedMatchId: m.id,
         relatedReportId: m.lostReportId,
         matchScore: m.overallScore,
@@ -204,7 +211,7 @@ export async function orchestrateNewReportPipeline(
           id: `notif_${Date.now()}_f_${Math.random().toString(36).slice(2, 6)}`,
           userId: m.foundOwnerId,
           type: 'potential_match',
-          itemName: enrichedReport.itemName,
+          itemName: foundItemName,
           relatedMatchId: m.id,
           relatedReportId: m.foundReportId,
           matchScore: m.overallScore,
