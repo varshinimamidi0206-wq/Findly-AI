@@ -2,7 +2,12 @@ node_modules/
 build/
 dist/
 coverage/
+uploads/
+.playwright-cli/
+.firebase/
 .DS_Store
 *.log
+*.pem
+*service-account*.json
 .env*
 !.env.example

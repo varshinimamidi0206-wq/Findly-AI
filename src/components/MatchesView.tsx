@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
   CheckCircle2,
+  Clock,
   Eye,
   Flag,
+  History,
   MapPin,
   ShieldCheck,
   XCircle,
@@ -17,6 +19,7 @@ import {
   VerificationSession,
 } from '../types/findly';
 import { ItemPhoto } from './ItemPhoto';
+import { PaginationControls } from './PaginationControls';
 
 interface MatchesViewProps {
   matches: MatchRecord[];
@@ -38,33 +41,47 @@ export function MatchesView({
   onFlagSuspicious,
 }: MatchesViewProps) {
   const [filter, setFilter] = useState<MatchFilter>('all');
+  const [page, setPage] = useState(1);
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
   const [flaggingMatchId, setFlaggingMatchId] = useState<string | null>(null);
   const [flagReason, setFlagReason] = useState('');
+  const PAGE_SIZE = 6;
 
-  const reportById = new Map(reports.map((r) => [r.id, r]));
-  const verifByMatchId = new Map(verifications.map((v) => [v.matchId, v]));
+  const reportById = useMemo(() => new Map(reports.map((r) => [r.id, r])), [reports]);
+  const verifByMatchId = useMemo(
+    () => new Map(verifications.map((v) => [v.matchId, v])),
+    [verifications]
+  );
 
   const isArchivedStatus = (status: MatchStatus) =>
     status === 'Recovered' || status === 'Rejected';
 
-  const filteredMatches = matches
-    .filter((m) => {
-      if (filter === 'all') return true;
-      if (filter === 'potential') return m.status === 'Potential Match';
-      if (filter === 'verification')
-        return m.status === 'Verification Pending' || m.status === 'Manual Review Required';
-      if (filter === 'handover')
-        return m.status === 'Verified' || m.status === 'Handover Scheduled';
-      if (filter === 'recovered') return m.status === 'Recovered';
-      if (filter === 'flagged') return m.flaggedSuspicious || m.status === 'Rejected';
-      return true;
-    })
-    .sort((a, b) => {
-      const archiveDiff = Number(isArchivedStatus(a.status)) - Number(isArchivedStatus(b.status));
-      if (archiveDiff !== 0) return archiveDiff;
-      return b.overallScore - a.overallScore;
-    });
+  const filteredMatches = useMemo(
+    () =>
+      matches
+        .filter((m) => {
+          if (filter === 'all') return true;
+          if (filter === 'potential') return m.status === 'Potential Match';
+          if (filter === 'verification')
+            return m.status === 'Verification Pending' || m.status === 'Manual Review Required';
+          if (filter === 'handover')
+            return m.status === 'Verified' || m.status === 'Handover Scheduled';
+          if (filter === 'recovered') return m.status === 'Recovered';
+          if (filter === 'flagged') return m.flaggedSuspicious || m.status === 'Rejected';
+          return true;
+        })
+        .sort((a, b) => {
+          const archiveDiff = Number(isArchivedStatus(a.status)) - Number(isArchivedStatus(b.status));
+          if (archiveDiff !== 0) return archiveDiff;
+          return b.overallScore - a.overallScore;
+        }),
+    [matches, filter]
+  );
+
+  const paginatedMatches = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return filteredMatches.slice(start, start + PAGE_SIZE);
+  }, [filteredMatches, page]);
 
   const statusTone = (status: MatchStatus) => {
     switch (status) {
@@ -80,6 +97,23 @@ export function MatchesView({
         return 'text-red-700';
       default:
         return 'text-slate-700';
+    }
+  };
+
+  const renderStatusIcon = (status: MatchStatus) => {
+    switch (status) {
+      case 'Recovered':
+        return <CheckCircle2 className="w-3.5 h-3.5 inline shrink-0" aria-hidden="true" />;
+      case 'Verified':
+      case 'Handover Scheduled':
+        return <ShieldCheck className="w-3.5 h-3.5 inline shrink-0" aria-hidden="true" />;
+      case 'Manual Review Required':
+      case 'Verification Pending':
+        return <Clock className="w-3.5 h-3.5 inline shrink-0" aria-hidden="true" />;
+      case 'Rejected':
+        return <XCircle className="w-3.5 h-3.5 inline shrink-0" aria-hidden="true" />;
+      default:
+        return <AlertTriangle className="w-3.5 h-3.5 inline shrink-0" aria-hidden="true" />;
     }
   };
 
@@ -114,7 +148,11 @@ export function MatchesView({
         </div>
 
         {/* Interactive Filter Segmented Control */}
-        <div className="mt-5 flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+        <div
+          className="mt-5 flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit"
+          role="group"
+          aria-label="Filter matches by lifecycle status"
+        >
           {(
             [
               { id: 'all', label: `All (${matches.length})` },
@@ -128,7 +166,11 @@ export function MatchesView({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setFilter(tab.id)}
+              aria-pressed={filter === tab.id}
+              onClick={() => {
+                setFilter(tab.id);
+                setPage(1);
+              }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 filter === tab.id
                   ? 'bg-white text-slate-900 shadow-sm'
@@ -152,7 +194,7 @@ export function MatchesView({
         </div>
       ) : (
         <div className="space-y-5">
-          {filteredMatches.map((match) => {
+          {paginatedMatches.map((match) => {
             const lost = reportById.get(match.lostReportId);
             const found = reportById.get(match.foundReportId);
             const verif = verifByMatchId.get(match.id);
@@ -175,8 +217,9 @@ export function MatchesView({
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
                       <span>{lost?.category || found?.category || 'Item'}</span>
                       <span aria-hidden="true">·</span>
-                      <span className={`font-semibold ${statusTone(match.status)}`}>
-                        {match.status}
+                      <span className={`inline-flex items-center gap-1 font-semibold ${statusTone(match.status)}`}>
+                        {renderStatusIcon(match.status)}
+                        <span>{match.status}</span>
                       </span>
                       {verif && (
                         <>
@@ -316,15 +359,35 @@ export function MatchesView({
                   </div>
                 </div>
 
-                {/* Expanded Factor Details */}
+                {/* Expanded Factor Details & Recovery History Timeline */}
                 {isExpanded && (
-                  <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 text-xs text-slate-700 space-y-2">
-                    <p className="font-semibold text-slate-900">Agent Reasoning Log</p>
-                    <ul className="list-disc pl-5 space-y-1">
-                      {match.contributingFactors.map((factor, i) => (
-                        <li key={i}>{factor}</li>
-                      ))}
-                    </ul>
+                  <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 text-xs text-slate-700 space-y-3">
+                    <div>
+                      <p className="font-semibold text-slate-900">Agent Reasoning Log</p>
+                      <ul className="mt-1.5 list-disc pl-5 space-y-1">
+                        {match.contributingFactors.map((factor, i) => (
+                          <li key={i}>{factor}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    {match.recoveryHistory && match.recoveryHistory.length > 0 && (
+                      <div className="pt-2 border-t border-slate-200/80">
+                        <p className="font-semibold text-slate-900 flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5 text-[#1E3A8A]" aria-hidden="true" />
+                          <span>Recovery Audit Trail</span>
+                        </p>
+                        <ol className="mt-1.5 space-y-1">
+                          {match.recoveryHistory.map((evt, idx) => (
+                            <li key={`${evt.timestamp}-${idx}`} className="flex flex-wrap gap-x-2 text-slate-600">
+                              <span className="font-mono tabular-nums text-slate-500">
+                                {new Date(evt.timestamp).toLocaleString()}
+                              </span>
+                              <span className="font-medium text-slate-800">{evt.note}</span>
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
                     {found?.handoverLocation && (
                       <p className="pt-1 text-slate-600">
                         Finder suggested safe desk: <span className="font-medium text-slate-900">{found.handoverLocation}</span>
@@ -429,6 +492,13 @@ export function MatchesView({
               </article>
             );
           })}
+          <PaginationControls
+            currentPage={page}
+            totalItems={filteredMatches.length}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+            itemLabel="matches"
+          />
         </div>
       )}
     </div>

@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   analyzeDescriptionDeterministic,
   compareLocationAndTime,
+  computeImageSimilarity,
   computeWeightedMatch,
   detectDuplicateReport,
+  normalizeImageIntelligence,
   rankCandidateMatches,
+  validateWeights,
 } from './matchingEngine';
 import { DEFAULT_MATCHING_WEIGHTS, ItemReport } from '../types/findly';
 
@@ -44,6 +47,36 @@ function makeReport(overrides: Partial<ItemReport>): ItemReport {
   };
 }
 
+test('Agent 1 normalizes malformed image analysis output and dampens unclear photo scores', () => {
+  const normalized = normalizeImageIntelligence(
+    {
+      detectedCategory: 'InvalidCategory' as unknown as ItemReport['category'],
+      primaryColors: ['  NAVY ', ''],
+      imageQuality: 'unclear',
+      visibleBrand: '   ',
+    },
+    'Electronics'
+  );
+  assert.equal(normalized.detectedCategory, 'Electronics');
+  assert.deepEqual(normalized.primaryColors, ['navy']);
+  assert.equal(normalized.visibleBrand, null);
+  assert.equal(normalized.imageQuality, 'unclear');
+
+  const clearLost = makeReport({ id: 'clear_l', type: 'lost' });
+  const clearFound = makeReport({ id: 'clear_f', type: 'found', ownerId: 'u2' });
+  const unclearFound = makeReport({
+    id: 'unclear_f',
+    type: 'found',
+    ownerId: 'u2',
+    aiVision: { ...clearFound.aiVision!, imageQuality: 'unclear' },
+  });
+
+  const clearSim = computeImageSimilarity(clearLost, clearFound);
+  const unclearSim = computeImageSimilarity(clearLost, unclearFound);
+  assert.ok(unclearSim.score < clearSim.score, 'Unclear photo should dampen visual similarity');
+  assert.match(unclearSim.reason, /dampened/i);
+});
+
 test('Agent 2 understands synonyms across different descriptions of the same object', () => {
   const rucksack = analyzeDescriptionDeterministic(
     'Charcoal Rucksack',
@@ -79,9 +112,16 @@ test('Agent 3 awards high score for same zone & reasonable found delay, penalize
   );
   assert.equal(invalidChronology.chronologyValid, false);
   assert.ok(invalidChronology.timeScore <= 25);
+
+  const missingDate = compareLocationAndTime('Main Library', 'Main Library', '', '', '', '');
+  assert.equal(missingDate.timeScore, 40);
 });
 
-test('Agent 4 computes exact weighted score (35% image, 30% desc, 20% loc, 15% time)', () => {
+test('Agent 4 computes exact weighted score (35% image, 30% desc, 20% loc, 15% time) and normalizes custom weights', () => {
+  const normalized = validateWeights({ image: 70, description: 60, location: 40, time: 30 });
+  assert.ok(Math.abs(normalized.image - 0.35) < 0.001);
+  assert.ok(Math.abs(normalized.time - 0.15) < 0.001);
+
   const lost = makeReport({ id: 'lost_1', type: 'lost' });
   const found = makeReport({
     id: 'found_1',
@@ -105,6 +145,28 @@ test('Agent 4 computes exact weighted score (35% image, 30% desc, 20% loc, 15% t
   assert.equal(breakdown.overallScore, expectedExact);
   assert.equal(breakdown.isViableMatch, true);
   assert.ok(breakdown.overallScore >= 70);
+});
+
+test('Agent 4 handles missing metadata transparently without inflating confidence', () => {
+  const incompleteLost = makeReport({
+    id: 'inc_l',
+    type: 'lost',
+    aiVision: undefined,
+    dateOccurred: '',
+    timeOccurred: '',
+  });
+  const incompleteFound = makeReport({
+    id: 'inc_f',
+    ownerId: 'u2',
+    type: 'found',
+    aiVision: undefined,
+    dateOccurred: '',
+    timeOccurred: '',
+  });
+  const breakdown = computeWeightedMatch(incompleteLost, incompleteFound);
+  assert.ok(breakdown.overallScore <= 58);
+  assert.ok((breakdown.missingSignals ?? []).length >= 2);
+  assert.ok(breakdown.cautionFlags.some((f) => /partial data/i.test(f)));
 });
 
 test('Agent 4 refuses to declare a match on image similarity alone when other signals conflict', () => {
@@ -136,24 +198,32 @@ test('Agent 4 refuses to declare a match on image similarity alone when other si
   assert.ok(result.cautionFlags.length > 0);
 });
 
-test('rankCandidateMatches sorts highest scoring viable candidates first and ignores closed/recovered items', () => {
-  const lost = makeReport({ id: 'l_main', type: 'lost' });
+test('rankCandidateMatches pre-filters by category, ignores closed/recovered items, and sorts descending', () => {
+  const lost = makeReport({ id: 'l_main', type: 'lost', category: 'Bags' });
   const strongFound = makeReport({
     id: 'f_strong',
     ownerId: 'u2',
     type: 'found',
+    category: 'Bags',
     dateOccurred: '2026-12-09',
     timeOccurred: '11:15',
     location: 'Main Library',
+  });
+  const wrongCategoryFound = makeReport({
+    id: 'f_wrong_cat',
+    ownerId: 'u4',
+    type: 'found',
+    category: 'Electronics',
   });
   const recoveredFound = makeReport({
     id: 'f_recovered',
     ownerId: 'u3',
     type: 'found',
+    category: 'Bags',
     status: 'Recovered',
   });
 
-  const ranked = rankCandidateMatches(lost, [strongFound, recoveredFound]);
+  const ranked = rankCandidateMatches(lost, [strongFound, wrongCategoryFound, recoveredFound]);
   assert.equal(ranked.length, 1);
   assert.equal(ranked[0].candidate.id, 'f_strong');
 });

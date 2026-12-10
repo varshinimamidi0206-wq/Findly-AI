@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -65,6 +65,46 @@ export function VerificationModal({
     match.handoverTime || 'Tomorrow · 2:00 PM – 3:00 PM'
   );
   const [handoverBusy, setHandoverBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  // Accessibility: Escape key dismissal, Tab focus trapping, and focus restoration
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const dialogEl = dialogRef.current;
+
+    const focusableSelector =
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+    const firstFocusable = dialogEl?.querySelector<HTMLElement>(focusableSelector);
+    firstFocusable?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key === 'Tab' && dialogEl) {
+        const focusables = Array.from(dialogEl.querySelectorAll<HTMLElement>(focusableSelector));
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      previouslyFocused?.focus();
+    };
+  }, [onClose]);
 
   const isReadyForHandover =
     match.status === 'Verified' ||
@@ -115,6 +155,8 @@ export function VerificationModal({
     setSubmitting(true);
     try {
       const evalResult = await evaluateOwnershipVerification({
+        matchId: match.id,
+        lostReportId: match.lostReportId,
         foundReportId: match.foundReportId,
         itemName: foundReport?.itemName || lostReport?.itemName || 'Campus Item',
         category: foundReport?.category || lostReport?.category || 'Other',
@@ -198,8 +240,14 @@ export function VerificationModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="verification-dialog-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
+      <div
+        ref={dialogRef}
+        className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl"
+      >
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 sticky top-0 bg-white z-10">
           <div>

@@ -111,7 +111,24 @@ export interface MatchScoreBreakdown {
   explanation: string;
   contributingFactors: string[];
   cautionFlags: string[];
+  missingSignals?: string[];
   isViableMatch: boolean;
+}
+
+export interface RecoveryHistoryEvent {
+  timestamp: string;
+  stage:
+    | 'matched'
+    | 'verification_submitted'
+    | 'verified'
+    | 'admin_approved'
+    | 'admin_rejected'
+    | 'handover_scheduled'
+    | 'claimant_confirmed'
+    | 'finder_confirmed'
+    | 'recovered';
+  actor: string;
+  note: string;
 }
 
 export interface ItemReport {
@@ -165,6 +182,7 @@ export interface MatchRecord {
   explanation: string;
   contributingFactors: string[];
   cautionFlags: string[];
+  missingSignals?: string[];
   status: MatchStatus;
   verificationId?: string;
   flaggedSuspicious: boolean;
@@ -174,6 +192,7 @@ export interface MatchRecord {
   handoverProposedBy?: string;
   claimantConfirmed: boolean;
   finderConfirmed: boolean;
+  recoveryHistory?: RecoveryHistoryEvent[];
   isDemoData?: boolean;
   createdAt: string;
   updatedAt: string;

@@ -14,14 +14,18 @@ import {
 import {
   collection,
   doc,
+  DocumentData,
   Firestore,
   getDocFromServer,
   getDocs,
   getFirestore,
   limit,
+  orderBy,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -179,8 +183,6 @@ export async function logoutFirebase(): Promise<void> {
 
 export async function syncUserProfileToFirestore(profile: UserProfile): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
-  const publicPath = `users/${profile.uid}`;
-  const privatePath = `users/${profile.uid}/private/contact`;
   try {
     await setDoc(
       doc(db, 'users', profile.uid),
@@ -205,9 +207,8 @@ export async function syncUserProfileToFirestore(profile: UserProfile): Promise<
       },
       { merge: true }
     );
-  } catch (error) {
-    // Log structured context without blocking sign-in if doc already exists with createdAt
-    console.warn('Profile sync notice:', publicPath, privatePath, error);
+  } catch {
+    // Existing profile document may preserve original createdAt; do not block sign-in
   }
 }
 
@@ -255,42 +256,77 @@ export async function persistReportToFirestore(
   }
 }
 
+function mapFirestoreDocToReport(d: QueryDocumentSnapshot<DocumentData>): ItemReport {
+  const data = d.data();
+  return {
+    id: d.id,
+    ownerId: String(data.ownerId ?? ''),
+    ownerName: String(data.ownerName ?? 'Campus Member'),
+    type: data.type === 'found' ? 'found' : 'lost',
+    visibility: data.visibility === 'private' ? 'private' : 'campus',
+    itemName: String(data.itemName ?? ''),
+    category: data.category ?? 'Other',
+    description: String(data.description ?? ''),
+    imageUrl: String(data.imageUrl ?? ''),
+    dateOccurred: String(data.dateOccurred ?? ''),
+    timeOccurred: String(data.timeOccurred ?? ''),
+    location: String(data.location ?? ''),
+    distinguishingFeatures: String(data.distinguishingFeatures ?? ''),
+    contactPreference: data.contactPreference ?? 'in_app',
+    handoverLocation: data.handoverLocation ? String(data.handoverLocation) : undefined,
+    status: data.status ?? 'Searching',
+    flaggedSuspicious: Boolean(data.flaggedSuspicious),
+    suspiciousReason: data.suspiciousReason ? String(data.suspiciousReason) : undefined,
+    isDemoData: false,
+    createdAt: data.createdAt?.toDate?.()?.toISOString?.() ?? new Date().toISOString(),
+    updatedAt: data.updatedAt?.toDate?.()?.toISOString?.() ?? new Date().toISOString(),
+  };
+}
+
+export async function fetchCampusReportsPageFromFirestore(
+  pageSize = 25,
+  cursor?: QueryDocumentSnapshot<DocumentData>
+): Promise<{
+  reports: ItemReport[];
+  nextCursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}> {
+  if (!db || !auth?.currentUser) {
+    return { reports: [], nextCursor: null, hasMore: false };
+  }
+  const path = 'reports';
+  try {
+    const constraints = cursor
+      ? [
+          where('visibility', '==', 'campus'),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursor),
+          limit(pageSize),
+        ]
+      : [where('visibility', '==', 'campus'), orderBy('createdAt', 'desc'), limit(pageSize)];
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    const reports = snap.docs.map(mapFirestoreDocToReport);
+    const lastDoc = snap.docs.length === pageSize ? snap.docs[snap.docs.length - 1] : null;
+    return { reports, nextCursor: lastDoc, hasMore: snap.docs.length === pageSize };
+  } catch {
+    // Fallback without orderBy if composite index is still provisioning
+    const fallbackSnap = await getDocs(
+      query(collection(db, path), where('visibility', '==', 'campus'), limit(pageSize))
+    );
+    return {
+      reports: fallbackSnap.docs.map(mapFirestoreDocToReport),
+      nextCursor: null,
+      hasMore: false,
+    };
+  }
+}
+
 export async function fetchCampusReportsFromFirestore(): Promise<ItemReport[]> {
   if (!db || !auth?.currentUser) return [];
   const path = 'reports';
   try {
-    const q = query(
-      collection(db, path),
-      where('visibility', '==', 'campus'),
-      limit(60)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        ownerId: String(data.ownerId ?? ''),
-        ownerName: String(data.ownerName ?? 'Campus Member'),
-        type: data.type === 'found' ? 'found' : 'lost',
-        visibility: data.visibility === 'private' ? 'private' : 'campus',
-        itemName: String(data.itemName ?? ''),
-        category: data.category ?? 'Other',
-        description: String(data.description ?? ''),
-        imageUrl: String(data.imageUrl ?? ''),
-        dateOccurred: String(data.dateOccurred ?? ''),
-        timeOccurred: String(data.timeOccurred ?? ''),
-        location: String(data.location ?? ''),
-        distinguishingFeatures: String(data.distinguishingFeatures ?? ''),
-        contactPreference: data.contactPreference ?? 'in_app',
-        handoverLocation: data.handoverLocation ? String(data.handoverLocation) : undefined,
-        status: data.status ?? 'Searching',
-        flaggedSuspicious: Boolean(data.flaggedSuspicious),
-        suspiciousReason: data.suspiciousReason ? String(data.suspiciousReason) : undefined,
-        isDemoData: false,
-        createdAt: data.createdAt?.toDate?.()?.toISOString?.() ?? new Date().toISOString(),
-        updatedAt: data.updatedAt?.toDate?.()?.toISOString?.() ?? new Date().toISOString(),
-      };
-    });
+    const page = await fetchCampusReportsPageFromFirestore(60);
+    return page.reports;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -318,15 +354,14 @@ export async function persistMatchToFirestore(match: MatchRecord): Promise<void>
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-  } catch (error) {
-    console.warn('Firestore match persistence skipped:', path, error);
+  } catch {
+    // Match persistence is best-effort when running in local demo or offline states
   }
 }
 
 export async function persistNotificationToFirestore(notif: NotificationItem): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
   if (notif.userId !== auth.currentUser.uid) return;
-  const path = `notifications/${notif.id}`;
   try {
     await setDoc(doc(db, 'notifications', notif.id), {
       userId: notif.userId,
@@ -338,18 +373,17 @@ export async function persistNotificationToFirestore(notif: NotificationItem): P
       read: false,
       createdAt: serverTimestamp(),
     });
-  } catch (error) {
-    console.warn('Notification persistence notice:', path, error);
+  } catch {
+    // Non-blocking notification persistence
   }
 }
 
 export async function markNotificationReadInFirestore(notificationId: string): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
-  const path = `notifications/${notificationId}`;
   try {
     await updateDoc(doc(db, 'notifications', notificationId), { read: true });
-  } catch (error) {
-    console.warn('Mark read notice:', path, error);
+  } catch {
+    // Non-blocking read-receipt sync
   }
 }
 

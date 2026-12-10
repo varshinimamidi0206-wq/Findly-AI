@@ -14,8 +14,40 @@ import {
   normalizeImageIntelligence,
   VerificationEvaluationResult,
 } from './matchingEngine';
+import { buildContentHash, ResponseCache } from '../server/cache';
+import { logCloudEvent } from '../server/logger';
 
 export const GEMINI_MODEL = 'gemini-4-hydrogen';
+
+const visionCache = new ResponseCache<ImageIntelligenceOutput>({
+  maxEntries: 80,
+  ttlMs: 30 * 60 * 1000,
+});
+const descriptionCache = new ResponseCache<DescriptionAnalysisOutput>({
+  maxEntries: 150,
+  ttlMs: 30 * 60 * 1000,
+});
+const verificationQuestionCache = new ResponseCache<{
+  questions: VerificationQuestion[];
+  source: 'gemini' | 'fallback';
+}>({
+  maxEntries: 100,
+  ttlMs: 20 * 60 * 1000,
+});
+
+export function getAgentCacheStats() {
+  return {
+    vision: visionCache.stats(),
+    description: descriptionCache.stats(),
+    verificationQuestions: verificationQuestionCache.stats(),
+  };
+}
+
+export function clearAgentCaches(): void {
+  visionCache.clear();
+  descriptionCache.clear();
+  verificationQuestionCache.clear();
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -90,7 +122,16 @@ export async function runImageIntelligenceAgent(params: {
   imageBase64: string;
   mimeType: string;
   categoryHint: ItemCategory;
-}): Promise<{ result: ImageIntelligenceOutput; aiError?: string }> {
+}): Promise<{ result: ImageIntelligenceOutput; aiError?: string; cached?: boolean }> {
+  const cacheKey = buildContentHash('vision', params.mimeType, params.categoryHint, params.imageBase64);
+  const cachedResult = visionCache.get(cacheKey);
+  if (cachedResult) {
+    logCloudEvent('INFO', 'agent-1-vision', 'Served image intelligence from cache', {
+      categoryHint: params.categoryHint,
+    });
+    return { result: cachedResult, cached: true };
+  }
+
   const ai = getGeminiClient();
   if (!ai) {
     return {
@@ -190,9 +231,13 @@ export async function runImageIntelligenceAgent(params: {
       params.categoryHint
     );
 
-    return { result: normalized };
+    visionCache.set(cacheKey, normalized);
+    return { result: normalized, cached: false };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Gemini Vision request failed.';
+    logCloudEvent('WARNING', 'agent-1-vision', 'Falling back after vision error', {
+      error: message,
+    });
     return {
       result: normalizeImageIntelligence(
         {
@@ -204,7 +249,7 @@ export async function runImageIntelligenceAgent(params: {
         },
         params.categoryHint
       ),
-      aiError: message,
+      aiError: 'Visual analysis fell back to metadata mode.',
     };
   }
 }
@@ -217,7 +262,19 @@ export async function runDescriptionAnalysisAgent(params: {
   category: ItemCategory;
   description: string;
   distinguishingFeatures: string;
-}): Promise<{ result: DescriptionAnalysisOutput; aiError?: string }> {
+}): Promise<{ result: DescriptionAnalysisOutput; aiError?: string; cached?: boolean }> {
+  const cacheKey = buildContentHash(
+    'desc',
+    params.category,
+    params.itemName.trim().toLowerCase(),
+    params.description.trim().toLowerCase(),
+    params.distinguishingFeatures.trim().toLowerCase()
+  );
+  const cachedResult = descriptionCache.get(cacheKey);
+  if (cachedResult) {
+    return { result: cachedResult, cached: true };
+  }
+
   const deterministic = analyzeDescriptionDeterministic(
     params.itemName,
     params.category,
@@ -227,7 +284,8 @@ export async function runDescriptionAnalysisAgent(params: {
 
   const ai = getGeminiClient();
   if (!ai) {
-    return { result: deterministic };
+    descriptionCache.set(cacheKey, deterministic);
+    return { result: deterministic, cached: false };
   }
 
   try {
@@ -274,29 +332,33 @@ export async function runDescriptionAnalysisAgent(params: {
         ])
       ).slice(0, limit);
 
-    return {
-      result: {
-        normalizedTitle:
-          typeof parsed.normalizedTitle === 'string' && parsed.normalizedTitle.trim()
-            ? parsed.normalizedTitle.trim()
-            : deterministic.normalizedTitle,
-        keywords: mergeUnique(parsed.keywords, deterministic.keywords, 15),
-        semanticConcepts: mergeUnique(parsed.semanticConcepts, deterministic.semanticConcepts, 15),
-        distinguishingFeatures: Array.isArray(parsed.distinguishingFeatures) && parsed.distinguishingFeatures.length > 0
+    const merged: DescriptionAnalysisOutput = {
+      normalizedTitle:
+        typeof parsed.normalizedTitle === 'string' && parsed.normalizedTitle.trim()
+          ? parsed.normalizedTitle.trim()
+          : deterministic.normalizedTitle,
+      keywords: mergeUnique(parsed.keywords, deterministic.keywords, 15),
+      semanticConcepts: mergeUnique(parsed.semanticConcepts, deterministic.semanticConcepts, 15),
+      distinguishingFeatures:
+        Array.isArray(parsed.distinguishingFeatures) && parsed.distinguishingFeatures.length > 0
           ? parsed.distinguishingFeatures.map((v) => String(v).trim()).filter(Boolean).slice(0, 6)
           : deterministic.distinguishingFeatures,
-        inferredAttributes: {
-          colors: mergeUnique(parsed.colors, deterministic.inferredAttributes.colors, 6),
-          materials: mergeUnique(parsed.materials, deterministic.inferredAttributes.materials, 6),
-          brands: mergeUnique(parsed.brands, deterministic.inferredAttributes.brands, 4),
-        },
-        source: 'gemini-text',
+      inferredAttributes: {
+        colors: mergeUnique(parsed.colors, deterministic.inferredAttributes.colors, 6),
+        materials: mergeUnique(parsed.materials, deterministic.inferredAttributes.materials, 6),
+        brands: mergeUnique(parsed.brands, deterministic.inferredAttributes.brands, 4),
       },
+      source: 'gemini-text',
     };
+    descriptionCache.set(cacheKey, merged);
+    return { result: merged, cached: false };
   } catch (err) {
+    logCloudEvent('WARNING', 'agent-2-description', 'Description agent fallback used', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
     return {
       result: deterministic,
-      aiError: err instanceof Error ? err.message : 'Description analysis fallback used.',
+      aiError: 'Description analysis fell back to deterministic mode.',
     };
   }
 }
@@ -310,7 +372,18 @@ export async function runOwnershipQuestionAgent(params: {
   category: ItemCategory;
   publicDescription: string;
   hiddenCharacteristics: string;
-}): Promise<{ questions: VerificationQuestion[]; source: 'gemini' | 'fallback' }> {
+}): Promise<{ questions: VerificationQuestion[]; source: 'gemini' | 'fallback'; cached?: boolean }> {
+  const cacheKey = buildContentHash(
+    'verify-q',
+    params.category,
+    params.itemName.trim().toLowerCase(),
+    params.hiddenCharacteristics.trim()
+  );
+  const cached = verificationQuestionCache.get(cacheKey);
+  if (cached) {
+    return { ...cached, cached: true };
+  }
+
   const fallback = generateSafeVerificationQuestionsFallback(
     params.category,
     params.hiddenCharacteristics
@@ -318,7 +391,9 @@ export async function runOwnershipQuestionAgent(params: {
 
   const ai = getGeminiClient();
   if (!ai) {
-    return { questions: fallback, source: 'fallback' };
+    const out = { questions: fallback, source: 'fallback' as const };
+    verificationQuestionCache.set(cacheKey, out);
+    return { ...out, cached: false };
   }
 
   try {
@@ -379,7 +454,9 @@ export async function runOwnershipQuestionAgent(params: {
     if (cleaned.length < 2) {
       return { questions: fallback, source: 'fallback' };
     }
-    return { questions: cleaned, source: 'gemini' };
+    const out = { questions: cleaned, source: 'gemini' as const };
+    verificationQuestionCache.set(cacheKey, out);
+    return { ...out, cached: false };
   } catch {
     return { questions: fallback, source: 'fallback' };
   }

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Eye, PlusCircle, Search, XCircle } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { CheckCircle2, Clock, Eye, PlusCircle, Search, ShieldCheck, XCircle } from 'lucide-react';
 import {
   ItemReport,
   MatchRecord,
@@ -9,6 +9,7 @@ import {
 } from '../types/findly';
 import { ItemPhoto } from './ItemPhoto';
 import { NavTab } from './DashboardView';
+import { PaginationControls } from './PaginationControls';
 
 interface MyReportsViewProps {
   user: UserProfile;
@@ -29,22 +30,36 @@ export function MyReportsView({
 }: MyReportsViewProps) {
   const [statusFilter, setStatusFilter] = useState<'All' | ReportStatus>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const PAGE_SIZE = 6;
 
-  const myReports = reports.filter((r) => r.ownerId === user.uid);
+  const myReports = useMemo(
+    () => reports.filter((r) => r.ownerId === user.uid),
+    [reports, user.uid]
+  );
 
-  const filtered = myReports.filter((r) => {
-    if (statusFilter !== 'All' && r.status !== statusFilter) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      return (
-        r.itemName.toLowerCase().includes(q) ||
-        r.location.toLowerCase().includes(q) ||
-        r.category.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
+  const filtered = useMemo(
+    () =>
+      myReports.filter((r) => {
+        if (statusFilter !== 'All' && r.status !== statusFilter) return false;
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          return (
+            r.itemName.toLowerCase().includes(q) ||
+            r.location.toLowerCase().includes(q) ||
+            r.category.toLowerCase().includes(q)
+          );
+        }
+        return true;
+      }),
+    [myReports, statusFilter, searchQuery]
+  );
+
+  const paginated = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return filtered.slice(start, start + PAGE_SIZE);
+  }, [filtered, page]);
 
   const findLinkedMatch = (reportId: string) =>
     matches.find(
@@ -52,6 +67,13 @@ export function MyReportsView({
         (m.lostReportId === reportId || m.foundReportId === reportId) &&
         m.status !== 'Rejected'
     );
+
+  const renderStatusIcon = (status: ReportStatus) => {
+    if (status === 'Recovered') return <CheckCircle2 className="w-3.5 h-3.5 inline shrink-0" aria-hidden="true" />;
+    if (status === 'Closed') return <XCircle className="w-3.5 h-3.5 inline shrink-0" aria-hidden="true" />;
+    if (status === 'Verification Pending') return <Clock className="w-3.5 h-3.5 inline shrink-0" aria-hidden="true" />;
+    return <ShieldCheck className="w-3.5 h-3.5 inline shrink-0" aria-hidden="true" />;
+  };
 
   return (
     <div className="space-y-6">
@@ -68,7 +90,10 @@ export function MyReportsView({
             <input
               type="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
               placeholder="Search item or location..."
               aria-label="Search my reports"
               className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:border-[#1E3A8A]"
@@ -77,12 +102,20 @@ export function MyReportsView({
         </div>
 
         {/* Status Filter Bar */}
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+        <div
+          className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit"
+          role="group"
+          aria-label="Filter reports by status"
+        >
           {(['All', ...REPORT_STATUSES] as Array<'All' | ReportStatus>).map((st) => (
             <button
               key={st}
               type="button"
-              onClick={() => setStatusFilter(st)}
+              aria-pressed={statusFilter === st}
+              onClick={() => {
+                setStatusFilter(st);
+                setPage(1);
+              }}
               className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 statusFilter === st
                   ? 'bg-white text-slate-900 shadow-sm'
@@ -124,8 +157,9 @@ export function MyReportsView({
           </div>
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden">
-          {filtered.map((rep) => {
+        <div>
+          <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden">
+          {paginated.map((rep) => {
             const linkedMatch = findLinkedMatch(rep.id);
             const isExpanded = expandedId === rep.id;
             const canClose = rep.status !== 'Recovered' && rep.status !== 'Closed';
@@ -143,17 +177,18 @@ export function MyReportsView({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-bold text-slate-900">{rep.itemName}</h3>
                       <span
-                        className={`text-xs font-semibold whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap ${
                           rep.status === 'Recovered'
                             ? 'text-emerald-700'
                             : rep.status === 'Closed'
-                              ? 'text-slate-400'
+                              ? 'text-slate-500'
                               : rep.status === 'Verification Pending'
                                 ? 'text-amber-700'
                                 : 'text-[#1E3A8A]'
                         }`}
                       >
-                        {rep.status}
+                        {renderStatusIcon(rep.status)}
+                        <span>{rep.status}</span>
                       </span>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
@@ -231,6 +266,14 @@ export function MyReportsView({
               </div>
             );
           })}
+          </div>
+          <PaginationControls
+            currentPage={page}
+            totalItems={filtered.length}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+            itemLabel="reports"
+          />
         </div>
       )}
     </div>

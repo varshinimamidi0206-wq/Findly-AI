@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   Bell,
@@ -37,17 +37,40 @@ import {
   markNotificationReadInFirestore,
   syncUserProfileToFirestore,
 } from './services/firebase';
-import { fetchSystemStatus } from './services/api';
-import { buildAgentNotification } from './agents/matchingEngine';
+import {
+  fetchSystemStatus,
+  setApiAuthUser,
+  submitAdminVerificationDecisionApi,
+} from './services/api';
+import {
+  buildAgentNotification,
+  deduplicateNotifications,
+} from './agents/matchingEngine';
 import { AuthView } from './components/AuthView';
 import { DashboardView, NavTab } from './components/DashboardView';
-import { ReportFormView } from './components/ReportFormView';
-import { MatchesView } from './components/MatchesView';
-import { VerificationModal } from './components/VerificationModal';
-import { MyReportsView } from './components/MyReportsView';
-import { NotificationsView } from './components/NotificationsView';
-import { ProfileView } from './components/ProfileView';
-import { AdminDashboardView } from './components/AdminDashboardView';
+
+// Lazy-load secondary workspace views to minimize initial JS bundle size
+const ReportFormView = lazy(() =>
+  import('./components/ReportFormView').then((m) => ({ default: m.ReportFormView }))
+);
+const MatchesView = lazy(() =>
+  import('./components/MatchesView').then((m) => ({ default: m.MatchesView }))
+);
+const VerificationModal = lazy(() =>
+  import('./components/VerificationModal').then((m) => ({ default: m.VerificationModal }))
+);
+const MyReportsView = lazy(() =>
+  import('./components/MyReportsView').then((m) => ({ default: m.MyReportsView }))
+);
+const NotificationsView = lazy(() =>
+  import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const AdminDashboardView = lazy(() =>
+  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
+);
 
 const NAV_TITLES: Record<NavTab, string> = {
   dashboard: 'Dashboard',
@@ -80,12 +103,27 @@ export default function App() {
   const [activeVerificationMatchId, setActiveVerificationMatchId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 4000);
-  };
+  }, []);
+
+  // Synchronize API auth headers whenever user session or demo persona changes
+  useEffect(() => {
+    setApiAuthUser(currentUser);
+  }, [currentUser]);
+
+  // Allow closing mobile navigation drawer via Escape key
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   // Load real server-side integration status
   useEffect(() => {
@@ -162,7 +200,7 @@ export default function App() {
       setMatches((prev) => [...payload.matches, ...prev]);
     }
     if (payload.notifications.length > 0) {
-      setNotifications((prev) => [...payload.notifications, ...prev]);
+      setNotifications((prev) => [...deduplicateNotifications(payload.notifications, prev), ...prev]);
     }
     setLastAgentTrace(payload.trace);
     showToast(
@@ -223,7 +261,7 @@ export default function App() {
       relatedMatchId: session.matchId,
       relatedReportId: session.lostReportId,
     });
-    setNotifications((prev) => [newNotif, ...prev]);
+    setNotifications((prev) => [...deduplicateNotifications([newNotif], prev), ...prev]);
     showToast(`Ownership verification status: ${session.status}`);
   };
 
@@ -249,7 +287,7 @@ export default function App() {
       relatedReportId: updatedMatch.lostReportId,
       handoverLocation: updatedMatch.handoverLocation,
     });
-    setNotifications((prev) => [notif, ...prev]);
+    setNotifications((prev) => [...deduplicateNotifications([notif], prev), ...prev]);
 
     showToast(
       fullyRecovered
@@ -322,74 +360,116 @@ export default function App() {
     }
   };
 
-  const handleAdminApproveVerification = (verificationId: string, note: string) => {
+  const handleAdminApproveVerification = async (verificationId: string, note: string) => {
     const target = verifications.find((v) => v.id === verificationId);
     if (!target) return;
     const now = new Date().toISOString();
 
-    setVerifications((prev) =>
-      prev.map((v) =>
-        v.id === verificationId
-          ? {
-              ...v,
-              status: 'Verification Successful',
-              requiresHumanReview: false,
-              adminDecisionNote: note,
-              reviewedBy: currentUser?.email,
-              updatedAt: now,
-            }
-          : v
-      )
-    );
-    setMatches((prev) =>
-      prev.map((m) =>
-        m.id === target.matchId ? { ...m, status: 'Verified', updatedAt: now } : m
-      )
-    );
-    setReports((prev) =>
-      prev.map((r) =>
-        r.id === target.lostReportId || r.id === target.foundReportId
-          ? { ...r, status: 'Ready for Handover', updatedAt: now }
-          : r
-      )
-    );
-    const lostRep = reports.find((r) => r.id === target.lostReportId);
-    const notif = buildAgentNotification({
-      id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      userId: target.claimantId,
-      type: 'ready_for_handover',
-      itemName: lostRep?.itemName || 'Matched Item',
-      relatedMatchId: target.matchId,
-    });
-    setNotifications((prev) => [notif, ...prev]);
-    showToast('Ownership claim approved. Claimant notified for handover.');
+    try {
+      const serverDecision = await submitAdminVerificationDecisionApi({
+        verificationId,
+        matchId: target.matchId,
+        decision: 'approve',
+        note,
+      });
+
+      setVerifications((prev) =>
+        prev.map((v) =>
+          v.id === verificationId
+            ? {
+                ...v,
+                status: 'Verification Successful',
+                requiresHumanReview: false,
+                adminDecisionNote: serverDecision.note,
+                reviewedBy: serverDecision.reviewedBy,
+                updatedAt: now,
+              }
+            : v
+        )
+      );
+      setMatches((prev) =>
+        prev.map((m) =>
+          m.id === target.matchId
+            ? {
+                ...m,
+                status: serverDecision.matchStatus,
+                recoveryHistory:
+                  serverDecision.recoveryHistory.length > 0
+                    ? serverDecision.recoveryHistory
+                    : m.recoveryHistory,
+                updatedAt: now,
+              }
+            : m
+        )
+      );
+      setReports((prev) =>
+        prev.map((r) =>
+          r.id === target.lostReportId || r.id === target.foundReportId
+            ? { ...r, status: 'Ready for Handover', updatedAt: now }
+            : r
+        )
+      );
+      const lostRep = reports.find((r) => r.id === target.lostReportId);
+      const notif = buildAgentNotification({
+        id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: target.claimantId,
+        type: 'ready_for_handover',
+        itemName: lostRep?.itemName || 'Matched Item',
+        relatedMatchId: target.matchId,
+      });
+      setNotifications((prev) => [...deduplicateNotifications([notif], prev), ...prev]);
+      showToast('Ownership claim approved via server-verified admin check. Claimant notified.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to approve verification.');
+    }
   };
 
-  const handleAdminRejectVerification = (verificationId: string, note: string) => {
+  const handleAdminRejectVerification = async (verificationId: string, note: string) => {
     const target = verifications.find((v) => v.id === verificationId);
     if (!target) return;
     const now = new Date().toISOString();
 
-    setVerifications((prev) =>
-      prev.map((v) =>
-        v.id === verificationId
-          ? {
-              ...v,
-              status: 'Verification Failed',
-              requiresHumanReview: false,
-              adminDecisionNote: note,
-              reviewedBy: currentUser?.email,
-              updatedAt: now,
-            }
-          : v
-      )
-    );
-    setMatches((prev) =>
-      prev.map((m) =>
-        m.id === target.matchId ? { ...m, status: 'Rejected', updatedAt: now } : m
-      )
-    );
-    showToast('Verification claim denied by moderator.');
+    try {
+      const serverDecision = await submitAdminVerificationDecisionApi({
+        verificationId,
+        matchId: target.matchId,
+        decision: 'reject',
+        note,
+      });
+
+      setVerifications((prev) =>
+        prev.map((v) =>
+          v.id === verificationId
+            ? {
+                ...v,
+                status: 'Verification Failed',
+                requiresHumanReview: false,
+                adminDecisionNote: serverDecision.note,
+                reviewedBy: serverDecision.reviewedBy,
+                updatedAt: now,
+              }
+            : v
+        )
+      );
+      setMatches((prev) =>
+        prev.map((m) =>
+          m.id === target.matchId
+            ? {
+                ...m,
+                status: serverDecision.matchStatus,
+                recoveryHistory:
+                  serverDecision.recoveryHistory.length > 0
+                    ? serverDecision.recoveryHistory
+                    : m.recoveryHistory,
+                updatedAt: now,
+              }
+            : m
+        )
+      );
+      showToast('Verification claim denied by moderator.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to deny verification.');
+    }
   };
 
   const handleAdminModerateReport = (
@@ -484,6 +564,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex">
+      {/* Keyboard Skip Link */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:bg-[#1E3A8A] focus:text-white focus:text-xs focus:font-semibold focus:rounded-lg focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       {/* Desktop Sidebar */}
       <aside
         aria-label="Primary Workspace Navigation"
@@ -539,7 +627,12 @@ export default function App() {
 
       {/* Mobile Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile workspace navigation"
+        >
           <div
             className="fixed inset-0 bg-slate-900/50"
             onClick={() => setMobileMenuOpen(false)}
@@ -565,6 +658,7 @@ export default function App() {
                   <button
                     key={item.id}
                     type="button"
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => handleNavClick(item.id)}
                     className={`w-full flex items-center justify-between gap-2.5 px-3 py-3 text-sm font-medium rounded-lg ${
                       active ? 'bg-[#1E3A8A] text-white' : 'text-slate-300 hover:bg-slate-800'
@@ -652,120 +746,132 @@ export default function App() {
         )}
 
         {/* Active Screen */}
-        <main className="flex-1 p-4 sm:p-8 max-w-[1280px] w-full">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              reports={reports}
-              matches={matches}
-              verifications={verifications}
-              notifications={userNotifications}
-              lastAgentTrace={lastAgentTrace}
-              onNavigate={handleNavClick}
-              onOpenMatchVerification={(matchId) => {
-                setActiveVerificationMatchId(matchId);
-              }}
-            />
-          )}
+        <main id="main-content" tabIndex={-1} className="flex-1 p-4 sm:p-8 max-w-[1280px] w-full focus:outline-none">
+          <Suspense
+            fallback={
+              <div className="py-12 text-center text-sm text-slate-500" role="status">
+                Loading workspace module...
+              </div>
+            }
+          >
+            {activeTab === 'dashboard' && (
+              <DashboardView
+                reports={reports}
+                matches={matches}
+                verifications={verifications}
+                notifications={userNotifications}
+                lastAgentTrace={lastAgentTrace}
+                onNavigate={handleNavClick}
+                onOpenMatchVerification={(matchId) => {
+                  setActiveVerificationMatchId(matchId);
+                }}
+              />
+            )}
 
-          {activeTab === 'report-lost' && (
-            <ReportFormView
-              mode="lost"
-              user={currentUser}
-              existingReports={reports}
-              onReportProcessed={handleReportProcessed}
-            />
-          )}
+            {activeTab === 'report-lost' && (
+              <ReportFormView
+                mode="lost"
+                user={currentUser}
+                existingReports={reports}
+                existingMatches={matches}
+                onReportProcessed={handleReportProcessed}
+              />
+            )}
 
-          {activeTab === 'report-found' && (
-            <ReportFormView
-              mode="found"
-              user={currentUser}
-              existingReports={reports}
-              onReportProcessed={handleReportProcessed}
-            />
-          )}
+            {activeTab === 'report-found' && (
+              <ReportFormView
+                mode="found"
+                user={currentUser}
+                existingReports={reports}
+                existingMatches={matches}
+                onReportProcessed={handleReportProcessed}
+              />
+            )}
 
-          {activeTab === 'matches' && (
-            <MatchesView
-              matches={matches}
-              reports={reports}
-              verifications={verifications}
-              onStartVerification={(match) => setActiveVerificationMatchId(match.id)}
-              onRejectMatch={handleRejectMatch}
-              onFlagSuspicious={handleFlagSuspicious}
-            />
-          )}
+            {activeTab === 'matches' && (
+              <MatchesView
+                matches={matches}
+                reports={reports}
+                verifications={verifications}
+                onStartVerification={(match) => setActiveVerificationMatchId(match.id)}
+                onRejectMatch={handleRejectMatch}
+                onFlagSuspicious={handleFlagSuspicious}
+              />
+            )}
 
-          {activeTab === 'my-reports' && (
-            <MyReportsView
-              user={currentUser}
-              reports={reports}
-              matches={matches}
-              onCloseReport={handleCloseReport}
-              onNavigate={handleNavClick}
-              onOpenMatch={(matchId) => {
-                setActiveTab('matches');
-                setActiveVerificationMatchId(matchId);
-              }}
-            />
-          )}
+            {activeTab === 'my-reports' && (
+              <MyReportsView
+                user={currentUser}
+                reports={reports}
+                matches={matches}
+                onCloseReport={handleCloseReport}
+                onNavigate={handleNavClick}
+                onOpenMatch={(matchId) => {
+                  setActiveTab('matches');
+                  setActiveVerificationMatchId(matchId);
+                }}
+              />
+            )}
 
-          {activeTab === 'notifications' && (
-            <NotificationsView
-              notifications={userNotifications}
-              onMarkRead={handleMarkNotificationRead}
-              onMarkAllRead={handleMarkAllRead}
-              onOpenRelatedMatch={(matchId) => {
-                setActiveTab('matches');
-                setActiveVerificationMatchId(matchId);
-              }}
-            />
-          )}
+            {activeTab === 'notifications' && (
+              <NotificationsView
+                notifications={userNotifications}
+                onMarkRead={handleMarkNotificationRead}
+                onMarkAllRead={handleMarkAllRead}
+                onOpenRelatedMatch={(matchId) => {
+                  setActiveTab('matches');
+                  setActiveVerificationMatchId(matchId);
+                }}
+              />
+            )}
 
-          {activeTab === 'profile' && (
-            <ProfileView
-              user={currentUser}
-              systemStatus={systemStatus}
-              onUpdateProfile={(updated) => {
-                setCurrentUser(updated);
-                if (!updated.isDemoUser) void syncUserProfileToFirestore(updated);
-              }}
-              onSwitchDemoRole={(demoUser) => {
-                setCurrentUser(demoUser);
-                showToast(`Switched demo persona to ${demoUser.displayName}.`);
-              }}
-              onLogout={handleLogout}
-            />
-          )}
+            {activeTab === 'profile' && (
+              <ProfileView
+                user={currentUser}
+                systemStatus={systemStatus}
+                onUpdateProfile={(updated) => {
+                  setCurrentUser(updated);
+                  if (!updated.isDemoUser) void syncUserProfileToFirestore(updated);
+                }}
+                onSwitchDemoRole={(demoUser) => {
+                  setCurrentUser(demoUser);
+                  showToast(`Switched demo persona to ${demoUser.displayName}.`);
+                }}
+                onLogout={handleLogout}
+              />
+            )}
 
-          {activeTab === 'admin' && (
-            <AdminDashboardView
-              currentUser={currentUser}
-              reports={reports}
-              matches={matches}
-              verifications={verifications}
-              onApproveVerification={handleAdminApproveVerification}
-              onRejectVerification={handleAdminRejectVerification}
-              onModerateReport={handleAdminModerateReport}
-            />
-          )}
+            {activeTab === 'admin' && (
+              <AdminDashboardView
+                currentUser={currentUser}
+                reports={reports}
+                matches={matches}
+                verifications={verifications}
+                onApproveVerification={handleAdminApproveVerification}
+                onRejectVerification={handleAdminRejectVerification}
+                onModerateReport={handleAdminModerateReport}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 
       {/* Ownership Verification & Handover Coordination Modal */}
       {activeVerificationMatch && (
-        <VerificationModal
-          match={activeVerificationMatch}
-          lostReport={reports.find((r) => r.id === activeVerificationMatch.lostReportId)}
-          foundReport={reports.find((r) => r.id === activeVerificationMatch.foundReportId)}
-          existingVerification={verifications.find(
-            (v) => v.matchId === activeVerificationMatch.id
-          )}
-          currentUser={currentUser}
-          onClose={() => setActiveVerificationMatchId(null)}
-          onVerificationComplete={handleVerificationComplete}
-          onHandoverUpdated={handleHandoverUpdated}
-        />
+        <Suspense fallback={null}>
+          <VerificationModal
+            match={activeVerificationMatch}
+            lostReport={reports.find((r) => r.id === activeVerificationMatch.lostReportId)}
+            foundReport={reports.find((r) => r.id === activeVerificationMatch.foundReportId)}
+            existingVerification={verifications.find(
+              (v) => v.matchId === activeVerificationMatch.id
+            )}
+            currentUser={currentUser}
+            onClose={() => setActiveVerificationMatchId(null)}
+            onVerificationComplete={handleVerificationComplete}
+            onHandoverUpdated={handleHandoverUpdated}
+          />
+        </Suspense>
       )}
     </div>
   );

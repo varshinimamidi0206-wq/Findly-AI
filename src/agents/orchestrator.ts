@@ -8,6 +8,7 @@ import {
 } from '../types/findly';
 import {
   buildAgentNotification,
+  deduplicateNotifications,
   rankCandidateMatches,
 } from './matchingEngine';
 import {
@@ -20,6 +21,7 @@ export interface OrchestratorReportInput {
   imageBase64?: string;
   imageMimeType?: string;
   existingReports: ItemReport[];
+  existingMatches?: MatchRecord[];
   weights?: MatchingWeights;
 }
 
@@ -73,7 +75,7 @@ export async function orchestrateNewReportPipeline(
       agentNumber: 1,
       agentName: 'Image Intelligence Agent',
       status: visionRes.out.result.imageQuality === 'unclear' ? 'flagged' : 'completed',
-      summary: `Detected ${visionRes.out.result.detectedCategory} (${visionRes.out.result.primaryColors.join(', ') || 'neutral'}) · quality: ${visionRes.out.result.imageQuality} (${visionRes.out.result.source}).`,
+      summary: `Detected ${visionRes.out.result.detectedCategory} (${visionRes.out.result.primaryColors.join(', ') || 'neutral'}) · quality: ${visionRes.out.result.imageQuality} (${visionRes.out.cached ? 'cached' : visionRes.out.result.source}).`,
       durationMs: visionRes.durationMs,
     });
   } else {
@@ -94,7 +96,7 @@ export async function orchestrateNewReportPipeline(
     agentNumber: 2,
     agentName: 'Description Analysis Agent',
     status: 'completed',
-    summary: `Extracted ${descRes.out.result.keywords.length} canonical keywords and ${descRes.out.result.distinguishingFeatures.length} distinguishing features (${descRes.out.result.source}).`,
+    summary: `Extracted ${descRes.out.result.keywords.length} canonical keywords and ${descRes.out.result.distinguishingFeatures.length} distinguishing features (${descRes.out.cached ? 'cached' : descRes.out.result.source}).`,
     durationMs: descRes.durationMs,
   });
 
@@ -109,20 +111,30 @@ export async function orchestrateNewReportPipeline(
     weights
   );
 
+  const existingPairKeys = new Set(
+    (input.existingMatches ?? []).map((m) => `${m.lostReportId}::${m.foundReportId}`)
+  );
+
   agentTrace.push({
     agentNumber: 3,
     agentName: 'Location & Time Agent',
     status: 'completed',
-    summary: `Evaluated campus spatial proximity and chronological validity against ${input.existingReports.filter((r) => r.type !== enrichedReport.type).length} opposite-type reports.`,
+    summary: `Evaluated campus spatial proximity and chronological validity against ${input.existingReports.filter((r) => r.type !== enrichedReport.type && r.category === enrichedReport.category).length} same-category opposite-type reports.`,
     durationMs: Math.max(1, Math.round((Date.now() - t34) / 2)),
   });
 
   const now = new Date().toISOString();
-  const matches: MatchRecord[] = rankedCandidates.slice(0, 5).map((entry, idx) => {
+  const matches: MatchRecord[] = [];
+  for (const entry of rankedCandidates) {
+    if (matches.length >= 5) break;
     const lost = enrichedReport.type === 'lost' ? enrichedReport : entry.candidate;
     const found = enrichedReport.type === 'found' ? enrichedReport : entry.candidate;
-    return {
-      id: `match_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    const pairKey = `${lost.id}::${found.id}`;
+    if (existingPairKeys.has(pairKey)) continue;
+    existingPairKeys.add(pairKey);
+
+    matches.push({
+      id: `match_${Date.now()}_${matches.length}_${Math.random().toString(36).slice(2, 6)}`,
       lostReportId: lost.id,
       foundReportId: found.id,
       lostOwnerId: lost.ownerId,
@@ -136,15 +148,24 @@ export async function orchestrateNewReportPipeline(
       explanation: entry.breakdown.explanation,
       contributingFactors: entry.breakdown.contributingFactors,
       cautionFlags: entry.breakdown.cautionFlags,
+      missingSignals: entry.breakdown.missingSignals,
       status: 'Potential Match',
       flaggedSuspicious: false,
       claimantConfirmed: false,
       finderConfirmed: false,
+      recoveryHistory: [
+        {
+          timestamp: now,
+          stage: 'matched',
+          actor: 'Findly AI Matching Agent',
+          note: `Weighted match scored at ${entry.breakdown.overallScore}% across multi-signal analysis.`,
+        },
+      ],
       isDemoData: enrichedReport.isDemoData || entry.candidate.isDemoData,
       createdAt: now,
       updatedAt: now,
-    };
-  });
+    });
+  }
 
   enrichedReport.status = matches.length > 0 ? 'Potential Match Found' : 'Searching';
   enrichedReport.updatedAt = now;
@@ -161,12 +182,12 @@ export async function orchestrateNewReportPipeline(
   });
 
   // -------------------------------------------------------------------------
-  // AGENT 6: Notification Agent
+  // AGENT 6: Notification Agent (Deduplicated & Non-Leaking)
   // -------------------------------------------------------------------------
   const t6 = Date.now();
-  const notifications: NotificationItem[] = [];
+  const rawNotifications: NotificationItem[] = [];
   for (const m of matches) {
-    notifications.push(
+    rawNotifications.push(
       buildAgentNotification({
         id: `notif_${Date.now()}_l_${Math.random().toString(36).slice(2, 6)}`,
         userId: m.lostOwnerId,
@@ -178,7 +199,7 @@ export async function orchestrateNewReportPipeline(
       })
     );
     if (m.foundOwnerId !== m.lostOwnerId) {
-      notifications.push(
+      rawNotifications.push(
         buildAgentNotification({
           id: `notif_${Date.now()}_f_${Math.random().toString(36).slice(2, 6)}`,
           userId: m.foundOwnerId,
@@ -191,6 +212,7 @@ export async function orchestrateNewReportPipeline(
       );
     }
   }
+  const notifications = deduplicateNotifications(rawNotifications);
 
   agentTrace.push({
     agentNumber: 6,

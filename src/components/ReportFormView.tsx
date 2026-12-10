@@ -29,12 +29,14 @@ import {
   uploadItemImageToCloudStorage,
 } from '../services/firebase';
 import { DEMO_IMAGES } from '../data/demoSeed';
+import { optimizeImageFile } from '../utils/imageOptimizer';
 import { ItemPhoto } from './ItemPhoto';
 
 interface ReportFormViewProps {
   mode: ReportType;
   user: UserProfile;
   existingReports: ItemReport[];
+  existingMatches?: MatchRecord[];
   onReportProcessed: (payload: {
     report: ItemReport;
     matches: MatchRecord[];
@@ -57,6 +59,7 @@ export function ReportFormView({
   mode,
   user,
   existingReports,
+  existingMatches = [],
   onReportProcessed,
 }: ReportFormViewProps) {
   const isLost = mode === 'lost';
@@ -92,10 +95,13 @@ export function ReportFormView({
   const [completedTrace, setCompletedTrace] = useState<AgentStepTrace[] | null>(null);
   const [matchesFoundCount, setMatchesFoundCount] = useState<number>(0);
 
-  const handleFileChange = (file: File | null) => {
+  const [imageOptimizationNote, setImageOptimizationNote] = useState<string | null>(null);
+
+  const handleFileChange = async (file: File | null) => {
     setErrors((prev) => ({ ...prev, image: '' }));
     setVisionPreview(null);
     setVisionWarning(null);
+    setImageOptimizationNote(null);
     if (!file) return;
 
     if (!ALLOWED_TYPES.includes(file.type)) {
@@ -113,18 +119,23 @@ export function ReportFormView({
       return;
     }
 
-    setImageFile(file);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      setImagePreviewUrl(dataUrl);
-      const split = dataUrl.split(',');
-      if (split.length === 2) {
-        setImageBase64(split[1]);
-        setImageMimeType(file.type);
+    try {
+      const optimized = await optimizeImageFile(file);
+      setImageFile(optimized.file);
+      setImagePreviewUrl(optimized.dataUrl);
+      setImageBase64(optimized.base64);
+      setImageMimeType(optimized.mimeType);
+      if (optimized.optimizedBytes < optimized.originalBytes) {
+        const origKb = Math.round(optimized.originalBytes / 1024);
+        const optKb = Math.round(optimized.optimizedBytes / 1024);
+        setImageOptimizationNote(`Optimized for faster AI analysis (${origKb} KB -> ${optKb} KB)`);
       }
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      setErrors((prev) => ({
+        ...prev,
+        image: 'Unable to read image file. Please try another JPEG, PNG, or WEBP photo.',
+      }));
+    }
   };
 
   const handleAnalyzePreview = async () => {
@@ -216,7 +227,11 @@ export function ReportFormView({
           uploadedUrl = await uploadItemImageToCloudStorage(imageFile, user.uid);
         }
         if (!uploadedUrl && imageMimeType) {
-          const uploaded = await uploadValidatedImage(imagePreviewUrl, imageMimeType);
+          const uploaded = await uploadValidatedImage(
+            imagePreviewUrl,
+            imageMimeType,
+            imageFile.name
+          );
           uploadedUrl = uploaded.url;
         }
         if (uploadedUrl) {
@@ -257,6 +272,7 @@ export function ReportFormView({
         imageBase64: !visionPreview ? imageBase64 : undefined,
         imageMimeType: !visionPreview ? imageMimeType : undefined,
         existingReports,
+        existingMatches,
       });
 
       // Persist live authenticated user reports to Firestore (isolated secrets go to /secrets/verification)
@@ -385,10 +401,12 @@ export function ReportFormView({
                 placeholder={isLost ? 'e.g., Matte Black Laptop Backpack' : 'e.g., Black Nylon Rucksack'}
                 maxLength={140}
                 required
+                aria-invalid={Boolean(errors.itemName)}
+                aria-describedby={errors.itemName ? 'err-item-name' : undefined}
                 className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
               />
               {errors.itemName && (
-                <p className="mt-1 text-xs text-red-600" role="alert">
+                <p id="err-item-name" className="mt-1 text-xs text-red-600" role="alert">
                   {errors.itemName}
                 </p>
               )}
@@ -430,10 +448,12 @@ export function ReportFormView({
                   : 'Describe general visible traits without exposing private ID numbers, contents, or serial codes...'
               }
               required
+              aria-invalid={Boolean(errors.description)}
+              aria-describedby={errors.description ? 'err-description' : undefined}
               className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
             />
             {errors.description && (
-              <p className="mt-1 text-xs text-red-600" role="alert">
+              <p id="err-description" className="mt-1 text-xs text-red-600" role="alert">
                 {errors.description}
               </p>
             )}
@@ -650,7 +670,7 @@ export function ReportFormView({
                     {imageFile ? imageFile.name : 'Click to upload item photo'}
                   </span>
                   <span className="mt-1 text-xs text-slate-500">
-                    Validated for file type &amp; 5 MB limit
+                    {imageOptimizationNote || 'Validated for file type & 5 MB limit'}
                   </span>
                 </button>
 

@@ -53,26 +53,34 @@ The Express + Vite server runs on `http://localhost:3000`.
 
 ---
 
+## Security, Efficiency & Observability
+
+- **Modular Backend (`src/server/`)**: Separated into `security.ts` (CORS origin allowlist, security headers, Firebase ID token + scoped Demo persona auth, RBAC admin guard, XSS/script text sanitization, prototype-pollution payload blocker, image MIME/extension/magic-byte validation, sliding-window rate limiter), `store.ts` (owner-locked finder secret vault and authoritative server-side match state registry), `cache.ts` (bounded SHA-256 LRU/TTL cache for Gemini Vision, Description, and Verification Questions), `logger.ts` (Google Cloud Logging structured JSON logs with automatic secret/PII redaction), and `routes.ts` (centralized non-leaking error handling).
+- **Storage & Database Rules**: Hardened `firestore.rules`, composite `firestore.indexes.json`, and least-privilege `storage.rules` (owner-scoped `items/{uid}/*`, 5 MB max, JPEG/PNG/WEBP only).
+- **Frontend Performance**: Client-side canvas image optimization (`src/utils/imageOptimizer.ts`), `React.lazy` + `Suspense` route code-splitting, memoized lazy-loaded `ItemPhoto`, and paginated report/match tables.
+
+---
+
 ## Testing & Verification
 
 ```bash
-# Run multi-agent matching engine, workflow, and Firestore security invariant tests
+# Run full unit, workflow, live HTTP API integration, and Firestore rules suites
 npm test
-npx tsx --test firestore.rules.test.ts
 
 # Lint Firestore security rules
 npx eslint firestore.rules
 
-# Type-check & production build
+# Type-check & production SPA + server bundle build
 npm run lint
 npm run build
+npm run build:server
 ```
 
 ---
 
 ## Deploying to Google Cloud Run
 
-A production multi-stage `Dockerfile` is included in the repository root.
+A production multi-stage `Dockerfile` builds the Vite SPA and bundles `server.ts` into `dist/server.mjs`, runs under the non-root `node` user, binds `process.env.PORT`, emits structured Google Cloud Logging JSON, and exposes a `/api/health` healthcheck.
 
 ```bash
 # Build and deploy directly from source using Cloud Build
@@ -84,4 +92,5 @@ gcloud run deploy findly-ai \
   --set-env-vars NODE_ENV=production
 ```
 
-Ensure `firebase-applet-config.json` and your Firestore security rules (`firebase deploy --only firestore:rules`) are deployed to your Firebase project prior to production traffic.
+Ensure `firebase-applet-config.json`, `firestore.rules`, `firestore.indexes.json`, and `storage.rules` are deployed to your Firebase project prior to production traffic.
+

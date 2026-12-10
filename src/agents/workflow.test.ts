@@ -3,12 +3,20 @@ import assert from 'node:assert/strict';
 import {
   buildAgentNotification,
   confirmHandoverByParty,
+  deduplicateNotifications,
   evaluateVerificationDeterministic,
   generateSafeVerificationQuestionsFallback,
   proposeHandoverState,
 } from './matchingEngine';
-import { DEFAULT_MATCHING_WEIGHTS, MatchRecord } from '../types/findly';
-import { normalizePercentageScore } from './geminiServerAgents';
+import { DEFAULT_MATCHING_WEIGHTS, ItemReport, MatchRecord } from '../types/findly';
+import {
+  clearAgentCaches,
+  normalizePercentageScore,
+  runDescriptionAnalysisAgent,
+} from './geminiServerAgents';
+import { orchestrateNewReportPipeline } from './orchestrator';
+import { ResponseCache } from '../server/cache';
+import { redactSensitiveData } from '../server/logger';
 
 function makeMatch(overrides: Partial<MatchRecord>): MatchRecord {
   return {
@@ -75,8 +83,8 @@ test('Agent 5 evaluates accurate answers positively, flags vague answers for hum
   assert.equal(wrong.status, 'Verification Failed');
 });
 
-test('Agent 6 creates non-leaking notifications for lifecycle stages', () => {
-  const notif = buildAgentNotification({
+test('Agent 6 creates non-leaking notifications and deduplicates repeat alerts', () => {
+  const notif1 = buildAgentNotification({
     id: 'n1',
     userId: 'u1',
     type: 'potential_match',
@@ -84,12 +92,24 @@ test('Agent 6 creates non-leaking notifications for lifecycle stages', () => {
     relatedMatchId: 'm1',
     matchScore: 88,
   });
-  assert.equal(notif.read, false);
-  assert.match(notif.message, /88%/);
-  assert.match(notif.message, /ownership verification/i);
+  const notifDup = buildAgentNotification({
+    id: 'n2',
+    userId: 'u1',
+    type: 'potential_match',
+    itemName: 'Black Laptop Backpack',
+    relatedMatchId: 'm1',
+    matchScore: 88,
+  });
+  assert.equal(notif1.read, false);
+  assert.match(notif1.message, /88%/);
+  assert.match(notif1.message, /ownership verification/i);
+
+  const unique = deduplicateNotifications([notif1, notifDup]);
+  assert.equal(unique.length, 1);
+  assert.equal(deduplicateNotifications([notifDup], unique).length, 0);
 });
 
-test('Agent 7 requires verification before handover and requires both parties before marking Recovered', () => {
+test('Agent 7 requires verification before handover, preserves recovery history, and requires dual confirmation', () => {
   const unverified = makeMatch({ status: 'Potential Match' });
   assert.throws(() =>
     proposeHandoverState(unverified, 'Campus Security Desk', 'Today 3:00 PM', 'claimant_1')
@@ -103,14 +123,18 @@ test('Agent 7 requires verification before handover and requires both parties be
     'claimant_1'
   );
   assert.equal(scheduled.status, 'Handover Scheduled');
+  assert.equal(scheduled.recoveryHistory?.length, 1);
 
   const afterClaimant = confirmHandoverByParty(scheduled, 'claimant');
   assert.equal(afterClaimant.fullyRecovered, false);
   assert.equal(afterClaimant.updatedMatch.status, 'Handover Scheduled');
+  assert.equal(afterClaimant.updatedMatch.recoveryHistory?.length, 2);
 
   const afterBoth = confirmHandoverByParty(afterClaimant.updatedMatch, 'finder');
   assert.equal(afterBoth.fullyRecovered, true);
   assert.equal(afterBoth.updatedMatch.status, 'Recovered');
+  assert.equal(afterBoth.updatedMatch.recoveryHistory?.length, 4);
+  assert.equal(afterBoth.updatedMatch.recoveryHistory?.[3].stage, 'recovered');
 });
 
 test('Agent 5 normalizes 0-1 decimal scores and clamps percentages to 0-100', () => {
@@ -122,4 +146,112 @@ test('Agent 5 normalizes 0-1 decimal scores and clamps percentages to 0-100', ()
   assert.equal(normalizePercentageScore(-10, 50), 0);
   assert.equal(normalizePercentageScore(Number.NaN, 74), 74);
   assert.equal(normalizePercentageScore('not-a-number', 63), 63);
+});
+
+test('ResponseCache enforces LRU eviction and TTL expiration, and Agent 2 reuses cached results', async () => {
+  const cache = new ResponseCache<string>({ maxEntries: 2, ttlMs: 5000 });
+  cache.set('a', '1');
+  cache.set('b', '2');
+  assert.equal(cache.get('a'), '1'); // refreshes 'a'
+  cache.set('c', '3'); // evicts 'b'
+  assert.equal(cache.get('b'), undefined);
+  assert.equal(cache.get('c'), '3');
+
+  const prevKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = '';
+  clearAgentCaches();
+  try {
+    const first = await runDescriptionAnalysisAgent({
+      itemName: 'Navy Laptop Backpack',
+      category: 'Bags',
+      description: 'Durable nylon daypack with padded sleeve.',
+      distinguishingFeatures: 'Silver metal clasp',
+    });
+    const second = await runDescriptionAnalysisAgent({
+      itemName: 'Navy Laptop Backpack',
+      category: 'Bags',
+      description: 'Durable nylon daypack with padded sleeve.',
+      distinguishingFeatures: 'Silver metal clasp',
+    });
+    assert.equal(first.cached, false);
+    assert.equal(second.cached, true);
+    assert.deepEqual(second.result, first.result);
+  } finally {
+    process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test('Orchestrator gracefully handles offline Gemini fallback and prevents duplicate match creation', async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = '';
+  try {
+    const foundReport: ItemReport = {
+      id: 'found_orch_1',
+      ownerId: 'finder_1',
+      ownerName: 'Liam',
+      type: 'found',
+      visibility: 'campus',
+      itemName: 'Matte Black Nylon Backpack',
+      category: 'Bags',
+      description: 'Found black nylon rucksack with silver zipper pulls in Main Library.',
+      imageUrl: '/uploads/sample.jpg',
+      dateOccurred: '2026-12-09',
+      timeOccurred: '12:00',
+      location: 'Main Library',
+      distinguishingFeatures: 'Silver zipper pulls, mesh bottle sleeve',
+      contactPreference: 'campus_desk',
+      status: 'Searching',
+      flaggedSuspicious: false,
+      createdAt: '2026-12-09T12:10:00.000Z',
+      updatedAt: '2026-12-09T12:10:00.000Z',
+    };
+
+    const lostReport: ItemReport = {
+      ...foundReport,
+      id: 'lost_orch_1',
+      ownerId: 'claimant_1',
+      ownerName: 'Maya',
+      type: 'lost',
+      timeOccurred: '10:30',
+    };
+
+    const run1 = await orchestrateNewReportPipeline({
+      report: lostReport,
+      existingReports: [foundReport],
+      existingMatches: [],
+    });
+    assert.equal(run1.matches.length, 1);
+    assert.equal(run1.agentTrace.length, 5);
+    assert.ok(run1.matches[0].recoveryHistory?.length === 1);
+
+    // Re-running against an already-recorded match pair must NOT create duplicate matches
+    const run2 = await orchestrateNewReportPipeline({
+      report: lostReport,
+      existingReports: [foundReport],
+      existingMatches: run1.matches,
+    });
+    assert.equal(run2.matches.length, 0);
+  } finally {
+    process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
+test('Cloud logger redacts API keys, tokens, verification secrets, and PII recursively', () => {
+  const redacted = redactSensitiveData({
+    apiKey: 'AIzaSyFakeSecretValue12345678901234',
+    hiddenCharacteristics: 'TI-84 calculator and teal lining',
+    nested: {
+      email: 'student@campus.edu',
+      claimantAnswers: ['secret answer'],
+      safeField: 'Bearer eyJhbGciOiJSUzI1NiJ9.abcdef123456',
+    },
+    publicLabel: 'Main Library',
+  }) as Record<string, unknown>;
+
+  assert.equal(redacted.apiKey, '[REDACTED]');
+  assert.equal(redacted.hiddenCharacteristics, '[REDACTED]');
+  assert.equal((redacted.nested as Record<string, unknown>).email, '[REDACTED]');
+  assert.equal((redacted.nested as Record<string, unknown>).claimantAnswers, '[REDACTED]');
+  assert.equal((redacted.nested as Record<string, unknown>).safeField, '[REDACTED]');
+  assert.equal(redacted.publicLabel, 'Main Library');
 });

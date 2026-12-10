@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Package } from 'lucide-react';
 
 interface ItemPhotoProps {
@@ -8,7 +8,12 @@ interface ItemPhotoProps {
   className?: string;
 }
 
-export function ItemPhoto({ src, alt, category, className = 'w-full h-44' }: ItemPhotoProps) {
+export const ItemPhoto = memo(function ItemPhoto({
+  src,
+  alt,
+  category,
+  className = 'w-full h-44',
+}: ItemPhotoProps) {
   const [failed, setFailed] = useState(false);
 
   if (!src || failed) {
@@ -30,9 +35,11 @@ export function ItemPhoto({ src, alt, category, className = 'w-full h-44' }: Ite
     <img
       src={src}
       alt={alt}
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={`${className} object-cover bg-slate-100`}
     />
   );
-}
+});

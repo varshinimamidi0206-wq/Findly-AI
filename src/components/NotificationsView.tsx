@@ -49,9 +49,10 @@ export function NotificationsView({
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg" role="group" aria-label="Notification filter">
             <button
               type="button"
+              aria-pressed={filter === 'all'}
               onClick={() => setFilter('all')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
                 filter === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
@@ -61,6 +62,7 @@ export function NotificationsView({
             </button>
             <button
               type="button"
+              aria-pressed={filter === 'unread'}
               onClick={() => setFilter('unread')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
                 filter === 'unread' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'

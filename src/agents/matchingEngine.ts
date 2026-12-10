@@ -11,6 +11,7 @@ import {
   MatchingWeights,
   NotificationItem,
   NotificationType,
+  RecoveryHistoryEvent,
   VerificationQuestion,
   VerificationStatus,
 } from '../types/findly';
@@ -263,13 +264,15 @@ export function normalizeImageIntelligence(
       ? raw.imageQuality
       : 'moderate';
 
+  const trimmedBrand = raw?.visibleBrand ? String(raw.visibleBrand).trim().slice(0, 80) : '';
+
   return {
     detectedCategory: validCategory,
     primaryColors: Array.isArray(raw?.primaryColors)
       ? raw.primaryColors.map((c) => String(c).trim().toLowerCase()).filter(Boolean).slice(0, 5)
       : [],
     shapeAndForm: raw?.shapeAndForm ? String(raw.shapeAndForm).trim().slice(0, 160) : 'Unspecified form',
-    visibleBrand: raw?.visibleBrand ? String(raw.visibleBrand).trim().slice(0, 80) : null,
+    visibleBrand: trimmedBrand.length > 0 ? trimmedBrand : null,
     distinguishingTraits: Array.isArray(raw?.distinguishingTraits)
       ? raw.distinguishingTraits.map((t) => String(t).trim()).filter(Boolean).slice(0, 8)
       : [],
@@ -442,8 +445,10 @@ export function compareLocationAndTime(
   }
 
   // Time Proximity
-  const lostTs = parseDateTimeToMs(lostDate, lostTime);
-  const foundTs = parseDateTimeToMs(foundDate, foundTime);
+  const hasLostDate = Boolean(lostDate && lostDate.trim().length >= 8);
+  const hasFoundDate = Boolean(foundDate && foundDate.trim().length >= 8);
+  const lostTs = hasLostDate ? parseDateTimeToMs(lostDate, lostTime) : Number.NaN;
+  const foundTs = hasFoundDate ? parseDateTimeToMs(foundDate, foundTime) : Number.NaN;
   const diffHours = (foundTs - lostTs) / (1000 * 60 * 60);
 
   let timeScore = 50;
@@ -451,8 +456,8 @@ export function compareLocationAndTime(
   let timeReason = '';
 
   if (Number.isNaN(diffHours)) {
-    timeScore = 45;
-    timeReason = 'Approximate timestamps could not be precisely parsed; neutral timing weight applied.';
+    timeScore = 40;
+    timeReason = 'Date or time metadata is incomplete; conservative timing baseline applied.';
   } else if (diffHours < -3) {
     // Found significantly BEFORE reported lost time -> suspicious / unlikely match
     chronologyValid = false;
@@ -537,6 +542,17 @@ export function computeWeightedMatch(
     locTimeEval.timeScore * weights.time;
 
   const cautionFlags: string[] = [];
+  const missingSignals: string[] = [];
+
+  if (!lost.aiVision || !found.aiVision) {
+    missingSignals.push('image metadata');
+  }
+  if (!lost.location.trim() || !found.location.trim()) {
+    missingSignals.push('location details');
+  }
+  if (!lost.dateOccurred.trim() || !found.dateOccurred.trim()) {
+    missingSignals.push('report date/time');
+  }
 
   // Safeguard: NEVER declare a high match based on image similarity alone
   const nonImageAverage =
@@ -560,6 +576,12 @@ export function computeWeightedMatch(
   if (lost.category !== found.category) {
     rawOverall = Math.min(rawOverall, 45);
     cautionFlags.push(`Category mismatch (${lost.category} vs ${found.category}).`);
+  }
+
+  // Missing multiple core signals caps certainty so incomplete reports never appear artificially high
+  if (missingSignals.length >= 2) {
+    rawOverall = Math.min(rawOverall, 58);
+    cautionFlags.push(`Partial data: missing ${missingSignals.join(' and ')}; score capped conservatively.`);
   }
 
   const overallScore = clampScore(Math.round(rawOverall));
@@ -597,6 +619,7 @@ export function computeWeightedMatch(
     explanation,
     contributingFactors,
     cautionFlags,
+    missingSignals: missingSignals.length > 0 ? missingSignals : undefined,
     isViableMatch,
   };
 }
@@ -607,11 +630,13 @@ export function rankCandidateMatches(
   weights: MatchingWeights = DEFAULT_MATCHING_WEIGHTS
 ): Array<{ candidate: ItemReport; breakdown: MatchScoreBreakdown }> {
   const oppositeType = target.type === 'lost' ? 'found' : 'lost';
+  // Efficient pre-filter: skip closed/recovered items and mismatched categories before deep scoring
   return candidates
     .filter(
       (c) =>
         c.id !== target.id &&
         c.type === oppositeType &&
+        c.category === target.category &&
         c.status !== 'Recovered' &&
         c.status !== 'Closed'
     )
@@ -939,6 +964,27 @@ export function buildAgentNotification(params: {
   }
 }
 
+/**
+ * Prevents duplicate notifications for the same user, notification type, and match/report.
+ */
+export function deduplicateNotifications(
+  incoming: NotificationItem[],
+  existing: NotificationItem[] = []
+): NotificationItem[] {
+  const seenKeys = new Set<string>(
+    existing.map((n) => `${n.userId}:${n.type}:${n.relatedMatchId ?? n.relatedReportId ?? n.title}`)
+  );
+  const unique: NotificationItem[] = [];
+  for (const item of incoming) {
+    const key = `${item.userId}:${item.type}:${item.relatedMatchId ?? item.relatedReportId ?? item.title}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      unique.push(item);
+    }
+  }
+  return unique;
+}
+
 // ============================================================================
 // AGENT 7: Recovery Coordination Agent (Dual-Confirmation State Machine)
 // ============================================================================
@@ -955,13 +1001,21 @@ export function proposeHandoverState(
   if (!handoverLocation.trim() || !handoverTime.trim()) {
     throw new Error('Both a safe campus handover location and time window are required.');
   }
+  const now = new Date().toISOString();
+  const nextEvent: RecoveryHistoryEvent = {
+    timestamp: now,
+    stage: 'handover_scheduled',
+    actor: proposedByUid,
+    note: `Handover proposed at ${handoverLocation.trim()} (${handoverTime.trim()}).`,
+  };
   return {
     ...match,
     handoverLocation: handoverLocation.trim(),
     handoverTime: handoverTime.trim(),
     handoverProposedBy: proposedByUid,
     status: 'Handover Scheduled',
-    updatedAt: new Date().toISOString(),
+    recoveryHistory: [...(match.recoveryHistory ?? []), nextEvent],
+    updatedAt: now,
   };
 }
 
@@ -975,6 +1029,25 @@ export function confirmHandoverByParty(
   const claimantConfirmed = role === 'claimant' ? true : match.claimantConfirmed;
   const finderConfirmed = role === 'finder' ? true : match.finderConfirmed;
   const fullyRecovered = claimantConfirmed && finderConfirmed;
+  const now = new Date().toISOString();
+
+  const history: RecoveryHistoryEvent[] = [
+    ...(match.recoveryHistory ?? []),
+    {
+      timestamp: now,
+      stage: role === 'claimant' ? 'claimant_confirmed' : 'finder_confirmed',
+      actor: role === 'claimant' ? match.lostOwnerId : match.foundOwnerId,
+      note: `${role === 'claimant' ? 'Claimant' : 'Finder'} confirmed item handover.`,
+    },
+  ];
+  if (fullyRecovered) {
+    history.push({
+      timestamp: now,
+      stage: 'recovered',
+      actor: 'Findly AI Recovery Agent',
+      note: 'Both parties confirmed safe return. Case archived as Recovered.',
+    });
+  }
 
   return {
     updatedMatch: {
@@ -982,7 +1055,8 @@ export function confirmHandoverByParty(
       claimantConfirmed,
       finderConfirmed,
       status: fullyRecovered ? 'Recovered' : 'Handover Scheduled',
-      updatedAt: new Date().toISOString(),
+      recoveryHistory: history,
+      updatedAt: now,
     },
     fullyRecovered,
   };
